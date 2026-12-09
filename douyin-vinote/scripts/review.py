@@ -1,0 +1,139 @@
+"""View an interval or the exact crops intended for publication."""
+
+import math
+from pathlib import Path
+import re
+import shutil
+from tempfile import TemporaryDirectory
+
+from common import digest, read, save
+from media import frame_spec, snap
+
+
+INDEX = "review-index-v1.json"
+
+
+def contact_sheet(rows, output, columns, width, height):
+    from PIL import Image, ImageDraw
+
+    sheet = Image.new("RGB", (columns * width, math.ceil(len(rows) / columns) * (height + 22)), "#191919")
+    draw = ImageDraw.Draw(sheet)
+    for i, (file, label) in enumerate(rows):
+        x, y = (i % columns) * width, (i // columns) * (height + 22)
+        with Image.open(file) as im:
+            im.thumbnail((width - 4, height), Image.Resampling.LANCZOS)
+            sheet.paste(im, (x + (width - im.width) // 2, y + (height - im.height) // 2))
+        draw.text((x + 5, y + height + 2), label, fill="white")
+    sheet.save(output, quality=87)
+
+
+def interval(job, evidence, bounds, with_text=False):
+    start, end = bounds
+    if not all(map(math.isfinite, bounds)) or not 0 <= start < end or start >= evidence["media"]["duration"]:
+        raise ValueError("请选择视频内起点和更晚的终点")
+    folder = Path(evidence["frames"][0]["file"].replace("\\", "/")).parent
+    if folder not in (Path("previews"), Path("previews-fast")):
+        raise ValueError("无法定位本作品的采样预览，可用 frame --at 查看原帧")
+    folder = job.path / folder
+    fps = read(folder / "complete.json")["fps"]
+    first = math.ceil(start * fps - 1e-8)
+    last = min(evidence["scanned"] - 1, math.floor(min(end, evidence["media"]["duration"]) * fps + 1e-8))
+    if first > last:
+        raise ValueError("区间内没有采样帧，可用 frame --at 查看精确瞬间")
+    count = min(12, last - first + 1)
+    indices = [first + round(i * (last - first) / max(count - 1, 1)) for i in range(count)]
+    times = [round(index / fps, 3) for index in indices]
+    rows = [(folder / f"{index + 1:06d}.jpg", f"{at:g}s") for index, at in zip(indices, times)]
+    portrait = evidence["media"]["height"] > evidence["media"]["width"]
+    directory = job.review_dir(create=True)
+    path = directory / f"review-range-{first}-{last}.jpg"
+    with TemporaryDirectory(dir=directory) as tmp:
+        stage = Path(tmp) / "interval.jpg"
+        contact_sheet(rows, stage, min(count, 3), 256 if portrait else 320, 300 if portrait else 190)
+        stage.replace(path)
+    result = {"sheets": [str(path)], "times": times}
+    if with_text:
+        raw = {}
+        name = evidence.get("ocr_file") or ""
+        if re.fullmatch(r"ocr-(?:vision|tesseract)-[0-9a-f]+\.json", name):
+            try:
+                raw = read(job.path / name)
+            except (OSError, ValueError):
+                pass
+        result["ocr_source"] = "full" if isinstance(raw, dict) and raw else "stored-clues"
+        result["ocr"] = []
+        for frame in evidence["frames"]:
+            if start <= frame["at"] <= end:
+                key = Path(frame["file"].replace("\\", "/")).name
+                lines = raw.get(key, frame.get("text", [])) if isinstance(raw, dict) else frame.get("text", [])
+                if lines:
+                    result["ocr"].append({"id": frame["id"], "at": frame["at"], "text": lines})
+    return result
+
+
+def reviewed_hashes(job, points, media_hash=None):
+    """A sidecar is optional on old jobs; only the same original and crops qualify."""
+    empty = [None] * len(points)
+    directory = job.review_dir()
+    if not points or directory is None:
+        return empty
+    index = directory / INDEX
+    if index.is_symlink() or not index.is_file():
+        return empty
+    try:
+        record = read(index)
+        if not isinstance(record, dict) or record.get("points") != points:
+            return empty
+        hashes = record["images"]
+        if not isinstance(hashes, list) or len(hashes) != len(points):
+            return empty
+        if record["source"] != (media_hash or digest(job.path / "media.mkv")):
+            return empty
+        return [v if isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) else None for v in hashes]
+    except (OSError, ValueError, KeyError):
+        return empty
+
+
+def copy_reviewed(directory, number, checksum, target):
+    if checksum:
+        try:
+            src = directory / f"reviewed-{number}.jpg"
+            if not src.is_symlink():
+                shutil.copyfile(src, target)
+                if digest(target) == checksum:
+                    return True
+        except OSError:
+            pass
+        target.unlink(missing_ok=True)
+    return False
+
+
+def selected(job, evidence, entries):
+    if not isinstance(entries, list):
+        raise ValueError("截图清单需为数组")
+    points = [list(frame_spec(f, evidence)) for f in entries]
+    if not points:
+        return {"sheets": [], "originals": []}
+    media = job.path / "media.mkv"
+    media_hash = digest(media)
+    directory = job.review_dir(create=True)
+    hashes = reviewed_hashes(job, points, media_hash)
+    sheets, originals, rows = [], [], []
+    with TemporaryDirectory(dir=directory) as tmp:
+        stage = Path(tmp) / "frame.jpg"
+        for i, (at, crop) in enumerate(points):
+            if not copy_reviewed(directory, i + 1, hashes[i], stage):
+                snap(media, at, stage, crop)
+                hashes[i] = digest(stage)
+            target = directory / f"reviewed-{i + 1}.jpg"
+            stage.replace(target)
+            originals.append(target.name)
+            rows.append((target, f"#{i + 1}  {at:g}s"))
+        for i in range(0, len(rows), 6):
+            path = directory / f"review-sheet-{i // 6 + 1}.jpg"
+            stage = Path(tmp) / "sheet.jpg"
+            contact_sheet(rows[i:i + 6], stage, min(2, len(rows) - i), 448, 310)
+            stage.replace(path)
+            sheets.append(str(path))
+    save(directory / INDEX, {"source": media_hash, "points": points, "images": hashes})
+    return {"sheets": sheets, "directory": str(directory), "originals": originals}

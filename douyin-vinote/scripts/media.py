@@ -111,6 +111,42 @@ def scoped_url(value):
     return value
 
 
+def frame_spec(item, evidence):
+    if not isinstance(item, dict) or not ("at" in item or "frame" in item):
+        raise ValueError("每张截图需要图号 frame 或秒数 at")
+    if "frame" in item:
+        frame = next((f for f in evidence["frames"] if f["id"] == item["frame"]), None)
+        if frame is None:
+            raise ValueError("截图编号不在本作品证据中")
+        at = frame["at"]
+    else:
+        try:
+            at = float(item["at"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("截图秒数必须是数值") from exc
+    info = evidence["media"]
+    if not math.isfinite(at) or not 0 <= at < info["duration"]:
+        raise ValueError("截图位置不在视频内")
+    crop = item.get("crop")
+    if crop is not None:
+        if (
+            not isinstance(crop, list)
+            or len(crop) != 4
+            or any(type(v) is not int for v in crop)
+        ):
+            raise ValueError("crop 需要 [x,y,宽,高] 整数")
+        x, y, w, h = crop
+        if (
+            min(x, y) < 0
+            or min(w, h) < 2
+            or x + w > info["width"]
+            or y + h > info["height"]
+        ):
+            raise ValueError("裁剪范围超出原图")
+        crop = [w, h, x, y]
+    return at, crop
+
+
 def snap(path, at, out, crop=None):
     args = ["-ss", f"{at:.3f}", "-i", path, "-map", "0:v:0", "-frames:v", "1"]
     if crop:

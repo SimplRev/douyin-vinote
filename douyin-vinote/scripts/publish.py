@@ -1,7 +1,6 @@
 """Validate reader-facing Markdown and publish a note to the library."""
 
 from pathlib import Path
-import math
 import os
 import re
 import shutil
@@ -11,7 +10,8 @@ from urllib.parse import urlsplit
 from common import canonical_video_url, read, save, safe_name
 from depth import DEFAULT_BODY_PERCENT, check_depth
 from library import complete_move, store_note
-from media import command, snap
+from media import command, frame_spec, snap
+from review import copy_reviewed, reviewed_hashes
 
 
 def inspect_markdown(text, source, local, *, alternate_source=None):
@@ -80,37 +80,6 @@ def diagrams(text, directory):
                 raise ValueError("Mermaid 未渲染出 SVG")
 
 
-def frame_spec(item, evidence):
-    if "frame" in item:
-        frame = next((f for f in evidence["frames"] if f["id"] == item["frame"]), None)
-        if frame is None:
-            raise ValueError("截图编号不在本作品证据中")
-        at = frame["at"]
-    else:
-        at = float(item["at"])
-    info = evidence["media"]
-    if not math.isfinite(at) or not 0 <= at < info["duration"]:
-        raise ValueError("截图位置不在视频内")
-    crop = item.get("crop")
-    if crop is not None:
-        if (
-            not isinstance(crop, list)
-            or len(crop) != 4
-            or any(type(v) is not int for v in crop)
-        ):
-            raise ValueError("crop 需要 [x,y,宽,高] 整数")
-        x, y, w, h = crop
-        if (
-            min(x, y) < 0
-            or min(w, h) < 2
-            or x + w > info["width"]
-            or y + h > info["height"]
-        ):
-            raise ValueError("裁剪范围超出原图")
-        crop = [w, h, x, y]
-    return at, crop
-
-
 def finish(
     job, draft, frames, new=False, *, original_title=None,
     published_date=None, min_body_percent=None,
@@ -146,10 +115,13 @@ def finish(
         from PIL import Image
 
         pictures = Path(staging)
-        for item in entries:
-            at, crop = frame_spec(item, evidence)
+        points = [list(frame_spec(item, evidence)) for item in entries]
+        hashes = reviewed_hashes(job, points)
+        reviewed = job.review_dir()
+        for number, (item, (at, crop), checksum) in enumerate(zip(entries, points, hashes), 1):
             dest = pictures / Path(item["path"]).name
-            snap(job.path / "media.mkv", at, dest, crop)
+            if not copy_reviewed(reviewed, number, checksum, dest):
+                snap(job.path / "media.mkv", at, dest, crop)
             with Image.open(dest) as im:
                 im.verify()
         staged = [

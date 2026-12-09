@@ -113,7 +113,7 @@ def cli():
         s.add_argument("--no-ocr", action="store_true")
         s.add_argument("--fast", action="store_true")
         s.add_argument("--new", action="store_true")
-    for key in ("publish", "frame", "migrate"):
+    for key in ("publish", "frame", "review", "migrate"):
         s = sub.add_parser(key, parents=[proportion] if key == "publish" else [])
         s.add_argument("id")
         s.add_argument("--output", type=Path)
@@ -129,6 +129,11 @@ def cli():
         elif key == "frame":
             s.add_argument("--at", type=float, required=True)
             s.add_argument("--crop", nargs=4, type=int)
+        elif key == "review":
+            mode = s.add_mutually_exclusive_group(required=True)
+            mode.add_argument("--range", nargs=2, type=float, metavar=("START", "END"), help="从既有采样帧浏览时间区间")
+            mode.add_argument("--frames", type=Path, help="按成稿清单导出高清图，并返回核对总览")
+            s.add_argument("--text", action="store_true", help="同时返回区间内的完整候选识字线索")
     s = sub.add_parser("transcribe", help="只输入音轨，完整转录至新 JSON")
     s.add_argument("audio", type=Path)
     s.add_argument("--result", type=Path, required=True)
@@ -307,6 +312,16 @@ def main():
                 from library import migrate
 
                 output(migrate(job, args.title, args.published_date))
+            elif args.cmd == "review":
+                from review import interval, selected
+
+                ev = read(job.path / "evidence.json")
+                if args.range is not None:
+                    output(interval(job, ev, args.range, args.text))
+                elif args.text:
+                    raise ValueError("--text 与 --range 一起使用")
+                else:
+                    output(selected(job, ev, read(args.frames)))
             else:
                 ev = read(job.path / "evidence.json")
                 at, crop = frame_spec({"at": args.at, "crop": args.crop}, ev)

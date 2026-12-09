@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, mkdtemp
 from urllib.parse import parse_qs, urlsplit
 import json
 import os
@@ -248,6 +248,25 @@ class Job:
         state["user_inputs"] = sorted(protected)
         save(marker, state)
 
+    def review_dir(self, create=False):
+        marker = self.path / "job.json"
+        state = read(marker)
+        name = state.get("review_dir")
+        if isinstance(name, str) and re.fullmatch(r"review-[a-zA-Z0-9_-]+", name):
+            directory = self.path / name
+            if directory.is_dir() and not directory.is_symlink():
+                return directory
+        if create:
+            directory = Path(mkdtemp(dir=self.path, prefix="review-"))
+            state["review_dir"] = directory.name
+            try:
+                save(marker, state)
+            except BaseException:
+                directory.rmdir()
+                raise
+            return directory
+        return None
+
     def clean(self, staged_inputs=()):
         marker = self.path / "job.json"
         if not marker.is_file() or read(marker).get("id") != self.key:
@@ -266,8 +285,18 @@ class Job:
             *staged_inputs,
         }
         generated = re.compile(
-            r"(?:sheet-\d+|decoded-\d+|detail-[0-9.]+-[0-9-]*)\.jpg|asr-(?:zh|en|ja|auto)(?:-[a-f0-9]+)?\.json|ocr-(?:vision|tesseract)-[a-f0-9]+\.json"
+            r"(?:sheet-\d+|decoded-\d+|detail-[0-9.]+-[0-9-]*)\.jpg"
+            r"|asr-(?:zh|en|ja|auto)(?:-[a-f0-9]+)?\.json|ocr-(?:vision|tesseract)-[a-f0-9]+\.json"
         )
+        directory = self.review_dir()
+        if directory:
+            for item in directory.iterdir():
+                if (item.is_file() and not item.is_symlink()
+                    and item.relative_to(self.path).as_posix() not in protected
+                    and re.fullmatch(r"review-index-v1\.json|(?:review-range-\d+-\d+|review-sheet-\d+|reviewed-\d+)\.jpg", item.name)):
+                    item.unlink()
+            if not any(directory.iterdir()):
+                directory.rmdir()
         for path in self.path.iterdir():
             if path.is_symlink() or path.name in protected:
                 continue

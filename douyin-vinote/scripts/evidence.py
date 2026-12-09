@@ -285,17 +285,16 @@ def writing_brief(data, budget):
     units, floor = budget["speech_units"], budget["minimum_body_units"]
     if floor is not None:
         lines.append(f"中文讲解 · 主转录 {units} 单位 · 正文下限 {floor}（{budget['minimum_percent']}%）。")
-        if budget["minimum_percent"] == DEFAULT_BODY_PERCENT:
-            lines.append("信息密集的讲解可按接近原转录的篇幅起稿，把篇幅留给原片真正花时间解释的地方。")
     elif speech["method"] in {"silent", "visual-only"} or units < 25:
         lines.append("画面优先 · 无篇幅下限。先找动作、参数与前后变化，语音仅在有内容时使用。")
     else:
         lines.append("短讲或跨语言 · 无篇幅下限。按有依据的讲述与演示分配篇幅。")
-    lines.append("一篇随原片往前讲。保留重点的例子、推导和成立条件，让前一步带出后一步。视觉演示随画面变化走。时间分段只用来找材料，正文按话题起标题。")
-    lines.append("语音来源 " + speech["method"] + "。画面识字仅作线索。产品页证明它被展示过，团队选型、价格和难辨的专名要有直接依据；可用图号或时间定位。")
+    lines.append("语音 " + speech["method"] + "。识字仅作定位；团队选型、数字和专名核对原话或画面。")
     if data.get("sheets"):
         lines.append(f"原片画面总览（{len(data['frames'])} 个候选，依次打开）：" + "、".join(data["sheets"]))
-        lines.append("写到操作变化、方案差异或易混细节时，就近选能看清差别的原帧；文字已讲清可略图。同一张图能说明多点就合用。需要的状态没拍清，用 note frame --at 回看原片。")
+        media = data["media"]
+        if media.get("width") and media.get("height"):
+            lines.append(f"原片 {media['width']}×{media['height']}，按原像素裁剪。区间完整识字用 review --range 起秒 止秒 --text。")
     lines.extend(data.get("warnings", []))
     if speech.get("captions"):
         lines.append("另有原字幕，疑点可在 evidence.json 定位对照。")
@@ -311,10 +310,13 @@ def writing_brief(data, budget):
         for _, group in groupby(spoken[index], key=lambda row: int(row["start"]) // 20):
             passage = list(group)
             lines.append(stamp(passage[0]["start"]) + "  " + " ".join(r["text"] for r in passage))
+        # In spoken sections OCR is a locator. Visual-led intervals keep the detailed clue.
+        rich_speech = floor is not None and sum(len(r["text"]) for r in spoken[index]) >= 120
+        limit = 48 if rich_speech else 300
         for frame in frames[index]:
             hint = " ".join(frame.get("text", []))
-            if len(hint) > 300:
-                hint = hint[:150] + " […] " + hint[-150:]
+            if len(hint) > limit:
+                hint = hint[:limit // 2] + " […] " + hint[-(limit // 2):]
             lines.append(f"画面 {frame['id']} {stamp(frame['at'])}  {hint}".rstrip())
     return "\n".join(lines) + "\n"
 
@@ -327,6 +329,7 @@ def build(job, info, sidecar=None, asr="auto", lang="zh", fast=False, ocr=True,
     rows, scanned = frame_candidates(job, info["duration"], fast)
     backend = ocr_backend() if ocr else None
     unique_text = {}
+    ocr_file = None
     if backend:
         try:
             paths = [job.path / r["file"] for r in rows]
@@ -342,6 +345,7 @@ def build(job, info, sidecar=None, asr="auto", lang="zh", fast=False, ocr=True,
             if not cached_ocr.is_file():
                 save(cached_ocr, recognize(paths, backend))
             extracted = read(cached_ocr)
+            ocr_file = cached_ocr.name
             for r in rows:
                 r["text"] = []
                 for line in extracted.get(Path(r["file"]).name, []):
@@ -379,6 +383,8 @@ def build(job, info, sidecar=None, asr="auto", lang="zh", fast=False, ocr=True,
         "scanned": scanned,
         "warnings": warnings,
     }
+    if ocr_file:
+        data["ocr_file"] = ocr_file
     budget = speech_budget(words, minimum_percent)
     data["depth"] = budget
     if not job.key.startswith("local-"):

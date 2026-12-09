@@ -587,6 +587,102 @@ class Workflow(unittest.TestCase):
         self.assertLess(result.index("但这里有个例外"), result.index("画面 f2"))
         self.assertEqual(data["frames"][0]["text"], [long_hint])
 
+    def test_brief_compacts_only_speech_rich_intervals(self):
+        spoken = "沿售后案例解释先查订单、再等审批的原因。" * 40
+        clue = "起点" + "甲" * 60 + "关键控件" + "乙" * 60 + "终点"
+        speech = {"method": "captions", "segments": [{"start": 0, "text": spoken}]}
+        frames = [{"id": "f1", "at": 2, "text": [clue]}, {"id": "f2", "at": 100, "text": [clue]}]
+        data = {"id": ID, "speech": speech, "media": {"duration": 130}, "frames": frames}
+        result = writing_brief(data, speech_budget(speech))
+        early, late = result.split("材料 01:30", 1)
+        self.assertIn(spoken, early)
+        self.assertNotIn("关键控件", early)
+        self.assertIn(clue, late)
+        self.assertEqual(frames[0]["text"], [clue])
+
+    def test_review_interval_and_safe_pixel_reuse(self):
+        from PIL import Image, ImageChops
+        from common import read
+        from media import snap
+        from publish import finish
+        from review import INDEX, reviewed_hashes
+
+        self.fixture()
+        ready = json.loads(self.note("prepare", self.raw, "--output", self.out, "--no-ocr"))[0]
+        job = Job(self.out, ready["id"])
+        ev = read(job.path / "evidence.json")
+        # Repeated OCR labels are retained on disk even when the compact clue is empty.
+        f = ev["frames"][0]
+        ocr_name = "ocr-vision-0123456789abcdef.json"
+        save(job.path / ocr_name, {Path(f["file"]).name: ["重复标记", "真实参数"]})
+        ev["ocr_file"] = ocr_name
+        save(job.path / "evidence.json", ev)
+        interval = json.loads(self.note("review", job.key, "--output", self.out, "--range", 0, 8, "--text"))
+        self.assertTrue(Path(interval["sheets"][0]).is_file())
+        self.assertEqual(interval["times"][0], 0)
+        self.assertLess(interval["times"][-1], ev["media"]["duration"])
+        self.assertEqual(interval["ocr"][0]["text"], ["重复标记", "真实参数"])
+        self.assertIn("起点", self.note("review", job.key, "--output", self.out, "--range", 6, 2, good=False))
+        legacy = dict(ev)
+        legacy.pop("ocr_file")
+        legacy["frames"] = [dict(row, file=row["file"].replace("/", "\\")) for row in ev["frames"]]
+        legacy["frames"][0]["text"] = ["旧版保留的文字"]
+        save(job.path / "evidence.json", legacy)
+        older = json.loads(self.note("review", job.key, "--output", self.out, "--range", 0, 8, "--text"))
+        self.assertEqual(older["ocr_source"], "stored-clues")
+        self.assertEqual(older["ocr"][0]["text"], ["旧版保留的文字"])
+        save(job.path / "evidence.json", ev)
+
+        draft, frames = job.path / "draft.md", job.path / "frames.json"
+        draft.write_text(md("", True), encoding="utf-8")
+        entry = {"path": "img/开关.jpg", "at": 2.2, "crop": [320, 35, 40, 30]}
+        save(frames, [entry])
+        args = ("review", job.key, "--frames", frames, "--output", self.out)
+        checked = json.loads(self.note(*args))
+        directory = Path(checked["directory"])
+        original = directory / checked["originals"][0]
+        self.assertTrue(Path(checked["sheets"][0]).is_file())
+        expected = self.base / "独立核对.jpg"
+        snap(job.path / "media.mkv", 2.2, expected, [40, 30, 320, 35])
+        self.assertEqual(original.read_bytes(), expected.read_bytes())
+        points = [[2.2, [40, 30, 320, 35]]]
+        self.assertEqual(reviewed_hashes(job, [[2.4, None]]), [None])
+        record = read(directory / INDEX)
+        save(directory / INDEX, {**record, "source": "changed"})
+        self.assertEqual(reviewed_hashes(job, points), [None])
+        (directory / INDEX).write_text("{", encoding="utf-8")
+        self.assertEqual(reviewed_hashes(job, points), [None])
+        save(directory / INDEX, record)
+        original.write_bytes(b"interrupted copy")
+        self.note(*args)
+        self.assertEqual(original.read_bytes(), expected.read_bytes())
+        with patch("publish.snap", side_effect=AssertionError("unexpected second decode")):
+            result = finish(job, draft, frames)
+        delivered = Path(result["note"])
+        with Image.open(delivered.parent / "assets" / delivered.stem / "开关.jpg") as got, Image.open(expected) as want:
+            self.assertIsNone(ImageChops.difference(got.convert("RGB"), want.convert("RGB")).getbbox())
+        self.assertFalse(job.path.exists())
+
+    def test_publish_recovers_only_the_damaged_reviewed_picture(self):
+        from media import snap
+        from publish import finish
+
+        self.fixture()
+        ready = json.loads(self.note("prepare", self.raw, "--output", self.out, "--no-ocr"))[0]
+        job = Job(self.out, ready["id"])
+        draft, manifest = job.path / "draft.md", job.path / "frames.json"
+        draft.write_text(md("", True).replace("## 总结回顾", "![开关全貌](img/全貌.jpg)\n\n## 总结回顾"), encoding="utf-8")
+        save(manifest, [{"path": "img/开关.jpg", "at": 0.3}, {"path": "img/全貌.jpg", "at": 2.2}])
+        proof = json.loads(self.note("review", job.key, "--frames", manifest, "--output", self.out))
+        originals = [Path(proof["directory"]) / name for name in proof["originals"]]
+        expected = [img.read_bytes() for img in originals]
+        originals[1].write_bytes(b"truncated")
+        with patch("publish.snap", wraps=snap) as extract:
+            note = Path(finish(job, draft, manifest)["note"])
+        self.assertEqual([call.args[1] for call in extract.call_args_list], [2.2])
+        files = note.parent / "assets" / note.stem
+        self.assertEqual([(files / name).read_bytes() for name in ("开关.jpg", "全貌.jpg")], expected)
+
     def test_depth_refuses_short_draft_then_publishes_revision(self):
         self.fixture()
         subs = self.base / "原字幕.srt"
@@ -672,6 +768,7 @@ class Workflow(unittest.TestCase):
         )[0]
         work = Path(outcome["work"])
         (work / "我的想法.txt").write_text("留下这条记录", encoding="utf-8")
+        (work / "reviewed-1.jpg").write_bytes(b"user file from an earlier job")
         draft, frames = work / "draft.md", work / "frames.json"
         draft.write_text(md("", True), encoding="utf-8")
         frames.write_text('[{"path":"img/开关.jpg","at":2.2}]', encoding="utf-8")
@@ -691,6 +788,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(
             (retained / "我的想法.txt").read_text(encoding="utf-8"), "留下这条记录"
         )
+        self.assertEqual((retained / "reviewed-1.jpg").read_bytes(), b"user file from an earlier job")
         self.assertFalse((retained / "media.mkv").exists())
         self.assertFalse((retained / "draft.md").exists())
         self.assertFalse(work.exists())

@@ -2,17 +2,14 @@
 name: douyin-vinote
 description: 将一个或多个抖音作品链接、分享口令中的链接或用户给的本地视频整理成中文 Markdown 笔记，按原讲述顺序配真实截图、相对图链与总结。用于视频转笔记、批量收藏整理、无字幕转录和无声操作演示。支持 macOS、Windows 及不同 Agent 的后台浏览器。
 metadata:
-  version: "0.5.0"
+  version: "0.6.0"
 ---
 
 # 抖音视频笔记
 
-将本文件所在目录记为 `SKILL`。运行 `python "<SKILL>/scripts/note.py"`（Windows 可用 `py -3.12`），下文用 `note` 简写这个命令。Python 会自动切到本技能的持久运行环境。打开 `references/setup.md` 处理首装和诊断。
+`note` 即 `python "<本技能目录>/scripts/note.py"`（Windows 可用 `py -3.12`）。同一作品的命令依次运行。自定目录统一用 `--output 目录`，浏览器交接命令 `ego-receipt` 只用 `--file` 指定交接文件。
 
-1. 先运行 `note plan "链接或分享文本" "另一条链接"`。线上条目的 `canonical_url` 是程序按作品 ID 还原的直达链接，`source` 保存用户粘贴的地址。收藏、喜欢或推荐列表弹窗里的 `modal_id` 可以直接还原。已发布的直接返回路径。如用户明确要求重做，`prepare` 和 `publish` 都加 `--new`。有失败项就记下原因并做完其他项。单次指定目录时，所有相关命令统一带 `--output "目录"`。
-2. **取片。浏览器第一步直接打开该条目的 `canonical_url`。** 即使原输入是 `/user/self/`，也从作品直达页开始。Mac 优先读 ego-browser 技能，在独立任务页用 `ego-receipt --open` 一次完成导航和交接。Windows 优先用当前 Agent 的内置后台浏览器。顺手记录当前作品的原题和抖音页面的「发布时间」。按 [浏览器交接](references/browser.md) 把文件或可绑定的媒体地址交给 `prepare`。拿到可解码视频才算完成取片。以直达页上的目标播放器为准。能正常播放时继续取片；若访问该作品确实被登录或验证码拦住，再交还用户。用户给了本地视频，可直接 `note prepare "文件路径"`。
-3. **通读原话、通览画面。** `prepare` 返回 `ready` 后，读 `brief.txt`，实际打开列出的全部缩略总览，按讲解找出有独立阅读价值的界面、对照、图解或状态变化。话题已切换而候选里没拍清时，用 `note frame` 按秒回看。再打开入选画面的原帧或高清局部，核对图上确实能看见什么。自定篇幅可在 `prepare` 加 `--min-body-percent 90`。无声、字幕缺失等情况见[证据与例外](references/evidence.md)。
-4. **每条作品写一篇。** 按[成稿与交付](references/editorial.md)顺着原讲述往前写。重点处讲透例子为什么成立、怎样推出下一步；视觉演示就跟着实际画面的变化。每写到一处操作、方案差异或读者容易看混的细节，再决定用哪张原图、需要看哪里。讲述清楚的段落可以只留文字。把同一篇 `draft.md` 和对应的 `frames.json` 放在任务目录。
-5. **交付。** `note publish 作品ID --draft "草稿路径" --frames "清单路径"` 在本地核对格式、篇幅、图片。发现具体遗漏时只补原稿对应段落；一次局部补充仍缺证据时交代缺口，保留草稿，结束自动重试。成品放在输出根目录，按抖音发布日期和原标题命名，配图在同名的 `assets/` 子目录。逐篇返回 Markdown 路径。成功后清理本任务素材。
-
-**独立复测**按[试读说明](references/trials.md)为每条作品新开一个干净会话，从原始输入独立做到发布。只有读者明确要同片多稿时，才按所需份数做写法比较。
+1. **取片。** `note plan "链接或分享文本" ...`，逐项处理，已有成品直接返回。收藏链接先打开 `canonical_url` 核对目标作品。Mac 在 ego-browser 独立任务页用 `note ego-receipt ID --space 数字 --page p1 --open --file 临时交接.json`；Windows 用 Agent 后台浏览器交付音画。阅读[交接说明](references/browser.md)处理其他路径、公开回退或人工登录验证。`note prepare "原始链接" --receipt 临时交接.json`；本地片直接 `note prepare "文件"`。确认取片后删除自己生成的临时交接。单项失败继续其余作品。
+2. **读材料。** `ready` 后通读 `brief.txt` 的原话，一次打开它列出的全部画面总览。候选跳过一段变化，用 `note review ID --range 起秒 止秒` 看区间，附 `--text` 可查完整候选识字。小字用 `note frame ID --at 秒 --crop 左 上 宽 高` 看原像素。同一材料只读一次，疑点就近回查。[字幕、无声和例外](references/evidence.md)
+3. **一条一篇。** 按[成稿约定](references/editorial.md)顺着原片写透重点、例子和推导，图数随内容。将 `draft.md`、`frames.json` 写入返回的工作目录。有图先用 `note review ID --frames 清单路径` 成组核对截图与图注，难辨处打开返回的高清原图。直接批量打开已有总览，免去自行拼图。
+4. **发布。** `note publish ID --draft 草稿路径 --frames 清单路径`。只对具体缺口局部补一次，仍缺证据就说明并保留现场。交付笔记链接。明确重做时 `prepare` 和 `publish` 都加 `--new`。[独立复测](references/trials.md)每条链接一个干净会话。[安装与诊断](references/setup.md)
