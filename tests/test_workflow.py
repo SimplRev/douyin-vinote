@@ -225,6 +225,30 @@ class Workflow(unittest.TestCase):
         self.assertEqual(Path(diag["output"]), self.out)
         self.assertEqual(diag["skill"], "my_video_notes")
 
+    def test_overview_keeps_a_quiet_state_and_replaces_an_old_selection(self):
+        # A passing bright card is followed by a quieter change to the actual setting.
+        ff(["-f", "lavfi", "-i", "color=c=0x303030:s=160x96:r=1:d=64",
+            "-vf", "drawbox=w=iw:h=ih:c=white:t=fill:enable='eq(t,1)',"
+                   "drawbox=x=60:y=30:w=25:h=20:c=yellow:t=fill:enable='between(t,5,10)'",
+            "-c:v", "ffv1", self.raw])
+        args = ("prepare", self.raw, "--output", self.out, "--no-ocr")
+        first = json.loads(self.note(*args))[0]
+        work = Path(first["work"])
+        evidence = json.loads(Path(first["index"]).read_text(encoding="utf-8"))
+        self.assertTrue(any(5 <= frame["at"] <= 10 for frame in evidence["frames"]))
+        old_selection = work / "previews/selection.json"
+        save(old_selection, {"count": first["scanned"], "rows": evidence["frames"][:1]})
+        (work / "sheet-99.jpg").touch()
+
+        resumed = json.loads(self.note(*args))[0]
+        self.assertEqual(resumed["selected"], first["selected"])
+        self.assertEqual(resumed["sheets"], first["sheets"])
+        self.assertNotIn(str(work / "sheet-99.jpg"), resumed["sheets"])
+        brief = Path(resumed["evidence"]).read_text(encoding="utf-8")
+        for sheet in resumed["sheets"]:
+            self.assertTrue(Path(sheet).is_file())
+            self.assertIn(Path(sheet).name, brief)
+
     def test_real_media_retry_publish_move_and_revision(self):
         self.fixture()
         self.assertFalse(probe(self.raw)["audio"])

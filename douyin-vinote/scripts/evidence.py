@@ -18,6 +18,9 @@ from media import command, ff
 from runtime import attach, home
 
 
+SELECTION_VERSION = 2
+
+
 def transcribe(source, wav, language="zh"):
     ff(
         [
@@ -176,7 +179,10 @@ def frame_candidates(job, duration, fast=False):
     selection = folder / "selection.json"
     if selection.is_file():
         previous_selection = read(selection)
-        if previous_selection["count"] == len(files):
+        if (
+            previous_selection.get("version") == SELECTION_VERSION
+            and previous_selection["count"] == len(files)
+        ):
             return previous_selection["rows"], len(files)
     candidates, previous = [], None
     for i, path in enumerate(files):
@@ -202,7 +208,8 @@ def frame_candidates(job, duration, fast=False):
             best, score = max(candidates[first:last], key=lambda x: x[1])
             if score >= 6:
                 keep.update((max(0, best - 1), best))
-            elif duration > 40:
+            # A page discussed between two cuts can matter as much as the transition.
+            if duration > 40:
                 keep.add((first + last) // 2)
     # Collapse truly identical cards, but retain widely separated chapters in talking-head material.
     selected, last_image, last_index = [], None, None
@@ -223,7 +230,7 @@ def frame_candidates(job, duration, fast=False):
             }
         )
         last_image, last_index = mini, index
-    save(selection, {"count": len(files), "rows": selected})
+    save(selection, {"version": SELECTION_VERSION, "count": len(files), "rows": selected})
     return selected, len(files)
 
 
@@ -286,6 +293,9 @@ def writing_brief(data, budget):
         lines.append("短讲或跨语言 · 无篇幅下限。按有依据的讲述与演示分配篇幅。")
     lines.append("沿原顺序直接成文。重点展开原话里的追问、理由、例子、操作和例外。时间分段只用来找材料，正文按话题起标题。")
     lines.append("语音来源 " + speech["method"] + "。画面识字仅作线索。产品页证明它被展示过，团队选型、价格和难辨的专名要有直接依据；可用图号或时间定位。")
+    if data.get("sheets"):
+        lines.append(f"原片画面总览（{len(data['frames'])} 个候选，依次打开）：" + "、".join(data["sheets"]))
+        lines.append("通览后将有信息增量的界面、参数、步骤或对照与对应讲解配对。目录只列候选；需要的状态没有入选时，用 note frame --at 回看原片。最终截图按内容自选。")
     lines.extend(data.get("warnings", []))
     if speech.get("captions"):
         lines.append("另有原字幕，疑点可在 evidence.json 定位对照。")
@@ -343,6 +353,7 @@ def build(job, info, sidecar=None, asr="auto", lang="zh", fast=False, ocr=True,
             warnings.append("画面 OCR 失败，可查看候选原图：" + type(exc).__name__)
     elif ocr:
         warnings.append("未检测到中文 OCR，可查看候选原图")
+    sheets = []
     for offset in range(0, len(rows), 12):
         part = rows[offset : offset + 12]
         sheet = Image.new("RGB", (3 * 256, math.ceil(len(part) / 3) * 168), "#181818")
@@ -355,13 +366,16 @@ def build(job, info, sidecar=None, asr="auto", lang="zh", fast=False, ocr=True,
             draw.text(
                 (x + 4, y + 145), r["id"] + "  " + str(r["at"]) + "s", fill="white"
             )
-        sheet.save(job.path / f"sheet-{offset // 12 + 1}.jpg", quality=80)
+        name = f"sheet-{offset // 12 + 1}.jpg"
+        sheet.save(job.path / name, quality=80)
+        sheets.append(name)
     data = {
         "id": job.key,
         "source": read(job.path / "job.json")["source"],
         "media": info,
         "speech": words,
         "frames": rows,
+        "sheets": sheets,
         "scanned": scanned,
         "warnings": warnings,
     }
@@ -374,7 +388,7 @@ def build(job, info, sidecar=None, asr="auto", lang="zh", fast=False, ocr=True,
     return {
         "evidence": str(job.path / "brief.txt"),
         "index": str(job.path / "evidence.json"),
-        "sheets": [str(p) for p in sorted(job.path.glob("sheet-*.jpg"))],
+        "sheets": [str(job.path / name) for name in sheets],
         "depth": budget,
         "method": words["method"],
         "segments": len(words["segments"]),
