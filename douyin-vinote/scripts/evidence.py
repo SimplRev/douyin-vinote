@@ -2,7 +2,9 @@
 
 import json
 import math
+from collections import defaultdict
 from hashlib import sha256
+from itertools import groupby
 from pathlib import Path
 import os
 import re
@@ -11,6 +13,7 @@ import sys
 import wave
 
 from common import SKILL, canonical_video_url, read, save
+from depth import DEFAULT_BODY_PERCENT, speech_budget
 from media import command, ff
 from runtime import attach, home
 
@@ -262,7 +265,52 @@ def recognize(paths, backend):
     return result
 
 
-def build(job, info, sidecar=None, asr="auto", lang="zh", fast=False, ocr=True):
+def writing_brief(data, budget):
+    """Place the writing brief, primary speech and nearby frames in one reading order."""
+    def stamp(seconds):
+        minutes, seconds = divmod(int(seconds), 60)
+        return f"{minutes:02d}:{seconds:02d}"
+
+    speech = data["speech"]
+    lines = ["作品 " + data["id"]]
+    if data.get("canonical_url"):
+        lines.append("原视频 " + data["canonical_url"])
+    units, floor = budget["speech_units"], budget["minimum_body_units"]
+    if floor is not None:
+        lines.append(f"中文讲解 · 主转录 {units} 单位 · 正文下限 {floor}（{budget['minimum_percent']}%）。")
+        if budget["minimum_percent"] == DEFAULT_BODY_PERCENT:
+            lines.append("信息密集的讲解可按接近原转录的篇幅起稿，把篇幅留给原片真正花时间解释的地方。")
+    elif speech["method"] in {"silent", "visual-only"} or units < 25:
+        lines.append("画面优先 · 无篇幅下限。先找动作、参数与前后变化，语音仅在有内容时使用。")
+    else:
+        lines.append("短讲或跨语言 · 无篇幅下限。按有依据的讲述与演示分配篇幅。")
+    lines.append("沿原顺序直接成文。重点展开原话里的追问、理由、例子、操作和例外。时间分段只用来找材料，正文按话题起标题。")
+    lines.append("语音来源 " + speech["method"] + "。画面识字仅作线索。产品页证明它被展示过，团队选型、价格和难辨的专名要有直接依据；可用图号或时间定位。")
+    lines.extend(data.get("warnings", []))
+    if speech.get("captions"):
+        lines.append("另有原字幕，疑点可在 evidence.json 定位对照。")
+
+    spoken, frames = defaultdict(list), defaultdict(list)
+    for row in speech["segments"]:
+        spoken[int(row["start"]) // 90].append(row)
+    for frame in data["frames"]:
+        frames[int(frame["at"]) // 90].append(frame)
+    for index in sorted(spoken.keys() | frames.keys()):
+        end = min((index + 1) * 90, data["media"]["duration"])
+        lines.extend(["", f"材料 {stamp(index * 90)}–{stamp(end)}"])
+        for _, group in groupby(spoken[index], key=lambda row: int(row["start"]) // 20):
+            passage = list(group)
+            lines.append(stamp(passage[0]["start"]) + "  " + " ".join(r["text"] for r in passage))
+        for frame in frames[index]:
+            hint = " ".join(frame.get("text", []))
+            if len(hint) > 300:
+                hint = hint[:150] + " […] " + hint[-150:]
+            lines.append(f"画面 {frame['id']} {stamp(frame['at'])}  {hint}".rstrip())
+    return "\n".join(lines) + "\n"
+
+
+def build(job, info, sidecar=None, asr="auto", lang="zh", fast=False, ocr=True,
+          minimum_percent=DEFAULT_BODY_PERCENT):
     from PIL import Image, ImageOps, ImageDraw
 
     words, warnings = speech(job, info, sidecar, asr, lang)
@@ -317,29 +365,17 @@ def build(job, info, sidecar=None, asr="auto", lang="zh", fast=False, ocr=True):
         "scanned": scanned,
         "warnings": warnings,
     }
-    lines = ["作品 " + job.key, "语音证据 " + words["method"], *warnings, ""]
+    budget = speech_budget(words, minimum_percent)
+    data["depth"] = budget
     if not job.key.startswith("local-"):
         data["canonical_url"] = canonical_video_url(job.key)
-        lines.insert(1, "原视频 " + data["canonical_url"])
     save(job.path / "evidence.json", data)
-
-    def timestamp(t):
-        return f"{int(t) // 60:02d}:{int(t) % 60:02d}"
-
-    for r in words["segments"]:
-        lines.append(f"{timestamp(r['start'])}  {r['text']}")
-    if words.get("captions"):
-        lines += ["", "另有原字幕，可在 evidence.json 对照"]
-    lines += ["", "候选画面（OCR 仅作线索）"]
-    for r in rows:
-        lines.append(
-            f"{r['id']}  {timestamp(r['at'])}  " + " ".join(r.get("text", []))[:300]
-        )
-    (job.path / "brief.txt").write_text("\n".join(lines), encoding="utf-8")
+    (job.path / "brief.txt").write_text(writing_brief(data, budget), encoding="utf-8")
     return {
         "evidence": str(job.path / "brief.txt"),
         "index": str(job.path / "evidence.json"),
         "sheets": [str(p) for p in sorted(job.path.glob("sheet-*.jpg"))],
+        "depth": budget,
         "method": words["method"],
         "segments": len(words["segments"]),
         "scanned": scanned,

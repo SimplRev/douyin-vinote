@@ -1,8 +1,10 @@
 # douyin-vinote
 
-当前版本为 **v0.2.0**。
+当前版本为 **v0.3.0**。
 
 给 Agent 一条或一批抖音链接，得到按作者思路整理的中文笔记。笔记按抖音发布日期和作品原标题集中排列，配原视频链接、真实截图和总结，可直接用 Typora 打开。
+
+取证后，本地程序把篇幅、逐段原话和同时段的画面线索排在同一份写作材料里。默认由一个 Agent 直接写一篇正文。讲解保留关键理由、具体例子、操作和限制条件。中文口播达到 600 个计数单位时，正文下限默认是转录的 80%。画面演示按可见变化写。单篇可以在 `prepare` 时加 `--min-body-percent 90`，一直沿用到发布。详见[成稿与交付](douyin-vinote/references/editorial.md)。
 
 依赖 [ViNote 的固定版本](https://github.com/zrt-ai-lab/ViNote/tree/dd912aa4b1233f4bf10351a4e303919f49d2d076)、FFmpeg、Python 3.12 和当前 Agent。转录使用本地多语种 Whisper，成稿使用当前 Agent。没有额外的大模型 API 密钥要求。
 
@@ -50,8 +52,9 @@ py -3.12 "$skill\scripts\note.py" doctor
 flowchart TB
   A["识别作品，检查重复与已有笔记"] --> B["宿主浏览器交接原片，或读取本地视频"]
   B --> C["解码校验，字幕或本地转录，筛选画面"]
-  C --> D["Agent 沿作者思路写笔记，按需补注或图解"]
-  D --> E["校验图链，将笔记与配图存入笔记库"]
+  C --> D["本地整理写作材料，原话与同段画面相邻"]
+  D --> E["同一个 Agent 按原片详略写一稿，按需补注或图解"]
+  E --> F["本地检查篇幅与配图，将笔记存入笔记库"]
 ```
 
 Mac 默认 Ego 独立后台页。Windows 默认当前 Agent 的后台浏览器。宿主若只能打开页面，公开作品可走 ViNote 的独立 Chrome / Edge。遇到人工验证时交给用户。实际可用能力见 [浏览器交接规约](douyin-vinote/references/browser.md)。

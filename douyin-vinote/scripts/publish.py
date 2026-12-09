@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from common import canonical_video_url, read, save, safe_name
+from depth import DEFAULT_BODY_PERCENT, check_depth
 from library import complete_move, store_note
 from media import command, snap
 
@@ -110,7 +111,10 @@ def frame_spec(item, evidence):
     return at, crop
 
 
-def finish(job, draft, frames, new=False, *, original_title=None, published_date=None):
+def finish(
+    job, draft, frames, new=False, *, original_title=None,
+    published_date=None, min_body_percent=None,
+):
     previous = job.prior()
     if previous and (not new or not job.path.exists()):
         return {"status": "existing", "note": str(previous)}
@@ -126,6 +130,9 @@ def finish(job, draft, frames, new=False, *, original_title=None, published_date
         else None
     )
     _, wanted = inspect_markdown(text, source, local, alternate_source=alternate)
+    if min_body_percent is None:
+        min_body_percent = evidence.get("depth", {}).get("minimum_percent", DEFAULT_BODY_PERCENT)
+    depth = check_depth(text, evidence.get("speech", {}), min_body_percent)
     entries = read(frames) if frames else []
     if not isinstance(entries, list) or len(
         {e["path"].casefold() for e in entries}
@@ -160,7 +167,7 @@ def finish(job, draft, frames, new=False, *, original_title=None, published_date
             published_date or media.get("published_date"),
             staged=staged,
         )
-    return {"status": "published", "screenshots": len(entries), **result}
+    return {"status": "published", "screenshots": len(entries), "depth": depth, **result}
 
 
 def recover_publication(job):

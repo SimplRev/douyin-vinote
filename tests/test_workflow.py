@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "douyin-vinote"
 sys.path.insert(0, str(PACKAGE / "scripts"))
 from common import identify, Job, safe_name, save  # noqa: E402
-from evidence import captions  # noqa: E402
+from depth import body_units, check_depth, speech_budget  # noqa: E402
+from evidence import captions, writing_brief  # noqa: E402
 from media import ff, probe, chromium  # noqa: E402
 from publish import inspect_markdown, diagrams  # noqa: E402
 
@@ -138,6 +139,10 @@ class Workflow(unittest.TestCase):
         direct = "https://www.douyin.com/video/" + ID
         raw = json.loads(self.note("plan", self.raw, "--output", self.out))[0]
         self.assertNotIn("canonical_url", raw)
+        waiting = json.loads(self.note(
+            "prepare", favorite, "--min-body-percent", "92", "--output", self.out
+        ))[0]
+        self.assertEqual(waiting["status"], "needs_browser")
         record = json.loads(
             self.note(
                 "prepare",
@@ -150,10 +155,12 @@ class Workflow(unittest.TestCase):
             )
         )[0]
         self.assertEqual(record["canonical_url"], direct)
+        self.assertEqual(record["depth"]["minimum_percent"], 92)
         index = Path(record["index"])
         evidence = json.loads(index.read_text(encoding="utf-8"))
         self.assertEqual(evidence["source"], favorite)
         self.assertEqual(evidence.pop("canonical_url"), direct)
+        evidence.pop("depth")
         self.assertIn(direct, Path(record["evidence"]).read_text(encoding="utf-8"))
         # A v0.1.0 job has only the submitted URL in its evidence.
         index.write_text(json.dumps(evidence), encoding="utf-8")
@@ -500,6 +507,99 @@ class Workflow(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 inspect_markdown(bad, URL, False)
+
+    def test_depth_counts_one_comparable_track_and_readable_body(self):
+        speech = {
+            "language": "zh-CN",
+            "segments": [{"text": "例" * 600 + end} for end in (" Web-UI", " web-ui。")],
+            "captions": [{"text": "额外字幕" * 1000}],
+        }
+        self.assertEqual(speech_budget(speech)["speech_units"], 601)
+        self.assertEqual(speech_budget(speech)["minimum_body_units"], 481)
+        for line, lang in [
+            ("", ""), ("词" * 599, "zh"), ("tools are useful " * 300, "en"),
+            ("検査する" * 300, ""), ("例" * 700, "ja"),
+        ]:
+            self.assertIsNone(speech_budget({
+                "segments": [{"text": line}], "language": lang,
+            })["minimum_body_units"])
+        noise = "注" * 1250
+        markup = (
+            f"# {noise}\n> 来源\n\n{noise}\n## {noise}\n"
+            f"![{noise}](img/{noise}.jpg)\n<!--\n{noise}\n-->\n"
+            f"~~~text\n{noise}\n~~~\n```mermaid\n{noise}\n```\n"
+            f"[索引]: https://example.com/{noise}\n"
+            f"**正文**与[图例](https://example.com/{noise})，数值 2.5。\n"
+            f"## 总结回顾\n\n{noise}\n"
+        )
+        self.assertEqual(body_units(markup), 8)
+        self.assertEqual(check_depth(markup, {})["minimum_body_units"], None)
+        with self.assertRaisesRegex(ValueError, "还差 473"):
+            check_depth(markup, speech)
+        for invalid in (-1, 101, 50.5):
+            with self.assertRaises(ValueError):
+                check_depth(markup, speech, invalid)
+
+    def test_writing_brief_preserves_source_and_places_screen_evidence_near_it(self):
+        rows = [
+            {"start": 0, "text": "为什么要测试？"},
+            {"start": 3, "text": "先加一个真实样例。"},
+            {"start": 25, "text": "只有符合规则才能提交。"},
+            {"start": 99, "text": "但这里有个例外。"},
+        ]
+        speech = {"method": "captions", "segments": rows}
+        long_hint = "控件名称" + "中" * 340 + "新参数"
+        data = {"id": ID, "canonical_url": URL, "speech": speech, "media": {"duration": 110},
+                "frames": [{"id": "f1", "at": 8, "text": [long_hint]}, {"id": "f2", "at": 102}]}
+        result = writing_brief(data, speech_budget(speech))
+        self.assertLess(result.index("无篇幅下限"), result.index("材料 00:00"))
+        self.assertLess(result.index("团队选型"), result.index("材料 00:00"))
+        for row in rows:
+            self.assertEqual(result.count(row["text"]), 1)
+        self.assertIn("为什么要测试？ 先加一个真实样例。", result)
+        self.assertIn("控件名称", result)
+        self.assertIn("新参数", result)
+        self.assertLess(result.index("画面 f1"), result.index("但这里有个例外"))
+        self.assertLess(result.index("但这里有个例外"), result.index("画面 f2"))
+        self.assertEqual(data["frames"][0]["text"], [long_hint])
+
+    def test_depth_refuses_short_draft_then_publishes_revision(self):
+        self.fixture()
+        subs = self.base / "原字幕.srt"
+        subs.write_text(
+            "1\n00:00:00,000 --> 00:00:04,900\n" + "例" * 601 + "\n", encoding="utf-8"
+        )
+        prepare = ["prepare", self.raw, "--captions", subs, "--no-ocr", "--output", self.out]
+        record = json.loads(self.note(*prepare))[0]
+        self.assertEqual(record["depth"]["minimum_body_units"], 481)
+        work = Path(record["work"])
+        template = md("", True).replace("![开关点亮后的局部](img/开关.jpg)", "")
+        draft = self.base / "draft.md"
+        publish = ["publish", record["id"], "--draft", draft, "--output", self.out]
+        draft.write_text(template.replace("这是一种偏好。", "例" * 480), encoding="utf-8")
+        self.assertIn("还差 1", self.note(*publish, good=False))
+        self.assertTrue((work / "media.mkv").is_file())
+        self.assertTrue((work / "evidence.json").is_file())
+        self.assertFalse(list(self.out.glob("*.md")))
+        draft.write_text(template.replace("这是一种偏好。", "例" * 481), encoding="utf-8")
+        result = json.loads(self.note(*publish))
+        self.assertEqual(result["depth"]["body_units"], 481)
+        previous = Path(result["note"])
+        previous.write_text("手改笔记", encoding="utf-8")
+        self.assertFalse(work.exists())
+        strict = json.loads(self.note(*prepare, "--new", "--min-body-percent", "90"))[0]
+        self.assertEqual(strict["depth"]["minimum_body_units"], 541)
+        brief = Path(strict["evidence"]).read_text(encoding="utf-8")
+        self.assertLess(brief.index("下限 541"), brief.index("例" * 601))
+        resumed = json.loads(self.note(*prepare, "--new"))[0]
+        self.assertEqual(resumed["depth"], strict["depth"])
+        self.assertIn("至少需要 541", self.note(*publish, "--new", good=False))
+        self.assertTrue((work / "evidence.json").is_file())
+        self.assertEqual(previous.read_text(encoding="utf-8"), "手改笔记")
+        revision = json.loads(self.note(*publish, "--new", "--min-body-percent", "75"))
+        self.assertNotEqual(Path(revision["note"]), previous)
+        self.assertEqual(revision["depth"]["minimum_body_units"], 451)
+        self.assertFalse(work.exists())
 
     def test_embedded_mp4_subtitle_and_browser_request(self):
         self.fixture()

@@ -20,6 +20,7 @@ from common import (
     save,
 )
 from runtime import attach, home, interpreter, REV
+from depth import DEFAULT_BODY_PERCENT
 from media import chromium, obtain, snap
 from publish import finish, recover_publication, frame_spec
 
@@ -37,6 +38,12 @@ def prepare(key, source, args):
         previous = job.prior()
         if previous and not args.new:
             return {"id": key, "status": "existing", "note": str(previous)}
+        meta = None
+        if args.min_body_percent is not None:
+            meta = job.start(source)
+            if meta.get("min_body_percent") != args.min_body_percent:
+                meta["min_body_percent"] = args.min_body_percent
+                save(job.path / "job.json", meta)
         cached = (job.path / "media.mkv").is_file() and (
             job.path / "media.json"
         ).is_file()
@@ -55,7 +62,7 @@ def prepare(key, source, args):
                 if sys.platform == "darwin"
                 else "agent-background",
             }
-        meta = job.start(source)
+        meta = meta or job.start(source)
         for supplied in (args.receipt, args.captions):
             if supplied:
                 job.protect_input(supplied)
@@ -75,16 +82,22 @@ def prepare(key, source, args):
             args.language,
             args.fast,
             not args.no_ocr,
+            minimum_percent=meta.get("min_body_percent", DEFAULT_BODY_PERCENT),
         )
         return {"id": key, "status": "ready", "work": str(job.path), **result}
 
 
 def cli():
     p = argparse.ArgumentParser(description=__doc__)
+    proportion = argparse.ArgumentParser(add_help=False)
+    proportion.add_argument(
+        "--min-body-percent", type=int, choices=range(101), metavar="0..100",
+        help="本篇正文相对中文转录的最低百分比，默认 80；准备阶段设置后发布时沿用",
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor")
     for key in ("plan", "prepare"):
-        s = sub.add_parser(key)
+        s = sub.add_parser(key, parents=[proportion] if key == "prepare" else [])
         s.add_argument("inputs", nargs="+")
         s.add_argument("--output", type=Path)
         if key == "plan":
@@ -101,7 +114,7 @@ def cli():
         s.add_argument("--fast", action="store_true")
         s.add_argument("--new", action="store_true")
     for key in ("publish", "frame", "migrate"):
-        s = sub.add_parser(key)
+        s = sub.add_parser(key, parents=[proportion] if key == "publish" else [])
         s.add_argument("id")
         s.add_argument("--output", type=Path)
         if key in {"publish", "migrate"}:
@@ -287,6 +300,7 @@ def main():
                         args.new,
                         original_title=args.title,
                         published_date=args.published_date,
+                        min_body_percent=args.min_body_percent,
                     )
                 )
             elif args.cmd == "migrate":
