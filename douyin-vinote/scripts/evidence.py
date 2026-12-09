@@ -284,9 +284,9 @@ def writing_brief(data, budget):
         lines.append("原视频 " + data["canonical_url"])
     units, floor = budget["speech_units"], budget["minimum_body_units"]
     if floor is not None:
-        lines.append(f"中文讲解 · 主转录 {units} 单位 · 正文下限 {floor}（{budget['minimum_percent']}%）。")
+        lines.append(f"中文讲解 · 主转录 {units} 单位 · 防止过短的下限 {floor}（{budget['minimum_percent']}%）。按学懂所需取舍。")
     elif speech["method"] in {"silent", "visual-only"} or units < 25:
-        lines.append("画面优先 · 无篇幅下限。先找动作、参数与前后变化，语音仅在有内容时使用。")
+        lines.append("画面优先 · 无篇幅下限。让图呈现步骤和数值，文字点明该看哪里、为什么会变。")
     else:
         lines.append("短讲或跨语言 · 无篇幅下限。按有依据的讲述与演示分配篇幅。")
     lines.append("语音 " + speech["method"] + "。识字仅作定位；团队选型、数字和专名核对原话或画面。")

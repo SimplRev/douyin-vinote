@@ -539,7 +539,7 @@ class Workflow(unittest.TestCase):
             "captions": [{"text": "额外字幕" * 1000}],
         }
         self.assertEqual(speech_budget(speech)["speech_units"], 601)
-        self.assertEqual(speech_budget(speech)["minimum_body_units"], 481)
+        self.assertEqual(speech_budget(speech)["minimum_body_units"], 331)
         for line, lang in [
             ("", ""), ("词" * 599, "zh"), ("tools are useful " * 300, "en"),
             ("検査する" * 300, ""), ("例" * 700, "ja"),
@@ -558,7 +558,7 @@ class Workflow(unittest.TestCase):
         )
         self.assertEqual(body_units(markup), 8)
         self.assertEqual(check_depth(markup, {})["minimum_body_units"], None)
-        with self.assertRaisesRegex(ValueError, "还差 473"):
+        with self.assertRaisesRegex(ValueError, "还差 323"):
             check_depth(markup, speech)
         for invalid in (-1, 101, 50.5):
             with self.assertRaises(ValueError):
@@ -663,6 +663,36 @@ class Workflow(unittest.TestCase):
             self.assertIsNone(ImageChops.difference(got.convert("RGB"), want.convert("RGB")).getbbox())
         self.assertFalse(job.path.exists())
 
+    def test_review_reads_the_selected_crops_and_keeps_images_without_ocr(self):
+        from common import read
+        from review import selected
+
+        self.fixture()
+        ready = json.loads(self.note("prepare", self.raw, "--output", self.out, "--no-ocr"))[0]
+        job = Job(self.out, ready["id"])
+        ev = read(job.path / "evidence.json")
+        frames = [{"path": "img/开关.jpg", "at": 2.2, "crop": [320, 35, 40, 30]},
+                  {"path": "img/全图.jpg", "at": 3}]
+
+        def read_crops(paths, backend):
+            from PIL import Image
+            self.assertEqual(backend, "vision")
+            with Image.open(paths[0]) as first:
+                self.assertEqual(first.size, (40, 30))
+            return {paths[0].name: ["开关已打开"], paths[1].name: []}
+
+        with patch("evidence.ocr_backend", return_value="vision"), patch("evidence.recognize", side_effect=read_crops):
+            proof = selected(job, ev, frames, with_text=True)
+        self.assertEqual(proof["ocr"], [{"path": "img/开关.jpg", "text": ["开关已打开"]},
+                                        {"path": "img/全图.jpg", "text": []}])
+        with patch("evidence.ocr_backend", return_value=None):
+            missing = selected(job, ev, frames, with_text=True)
+        with patch("evidence.ocr_backend", return_value="vision"), patch("evidence.recognize", side_effect=ValueError):
+            failed = selected(job, ev, frames, with_text=True)
+        for result in (missing, failed):
+            self.assertIn("ocr_warning", result)
+            self.assertTrue(Path(result["sheets"][0]).is_file())
+
     def test_publish_recovers_only_the_damaged_reviewed_picture(self):
         from media import snap
         from publish import finish
@@ -691,19 +721,19 @@ class Workflow(unittest.TestCase):
         )
         prepare = ["prepare", self.raw, "--captions", subs, "--no-ocr", "--output", self.out]
         record = json.loads(self.note(*prepare))[0]
-        self.assertEqual(record["depth"]["minimum_body_units"], 481)
+        self.assertEqual(record["depth"]["minimum_body_units"], 331)
         work = Path(record["work"])
         template = md("", True).replace("![开关点亮后的局部](img/开关.jpg)", "")
         draft = self.base / "draft.md"
         publish = ["publish", record["id"], "--draft", draft, "--output", self.out]
-        draft.write_text(template.replace("这是一种偏好。", "例" * 480), encoding="utf-8")
+        draft.write_text(template.replace("这是一种偏好。", "例" * 330), encoding="utf-8")
         self.assertIn("还差 1", self.note(*publish, good=False))
         self.assertTrue((work / "media.mkv").is_file())
         self.assertTrue((work / "evidence.json").is_file())
         self.assertFalse(list(self.out.glob("*.md")))
-        draft.write_text(template.replace("这是一种偏好。", "例" * 481), encoding="utf-8")
+        draft.write_text(template.replace("这是一种偏好。", "例" * 331), encoding="utf-8")
         result = json.loads(self.note(*publish))
-        self.assertEqual(result["depth"]["body_units"], 481)
+        self.assertEqual(result["depth"]["body_units"], 331)
         previous = Path(result["note"])
         previous.write_text("手改笔记", encoding="utf-8")
         self.assertFalse(work.exists())
@@ -716,10 +746,63 @@ class Workflow(unittest.TestCase):
         self.assertIn("至少需要 541", self.note(*publish, "--new", good=False))
         self.assertTrue((work / "evidence.json").is_file())
         self.assertEqual(previous.read_text(encoding="utf-8"), "手改笔记")
+        draft.write_text(template.replace("这是一种偏好。", "例" * 451), encoding="utf-8")
         revision = json.loads(self.note(*publish, "--new", "--min-body-percent", "75"))
         self.assertNotEqual(Path(revision["note"]), previous)
         self.assertEqual(revision["depth"]["minimum_body_units"], 451)
         self.assertFalse(work.exists())
+
+    def test_resume_preserves_the_floor_quoted_by_an_older_prepare(self):
+        from common import read
+
+        self.fixture()
+        args = ["prepare", self.raw, "--output", self.out, "--no-ocr"]
+        ready = json.loads(self.note(*args))[0]
+        work = Path(ready["work"])
+        marker = read(work / "job.json")
+        marker.pop("min_body_percent")
+        save(work / "job.json", marker)
+        evidence = read(work / "evidence.json")
+        evidence["depth"]["minimum_percent"] = 80
+        save(work / "evidence.json", evidence)
+        self.assertEqual(json.loads(self.note(*args))[0]["depth"]["minimum_percent"], 80)
+        self.assertEqual(json.loads(self.note(*args, "--min-body-percent", "75"))[0]["depth"]["minimum_percent"], 75)
+
+    def test_reorder_remove_and_replace_reviewed_frames(self):
+        from common import read
+        from media import snap
+        from publish import finish
+        from review import selected
+
+        self.fixture()
+        ready = json.loads(self.note("prepare", self.raw, "--output", self.out, "--no-ocr"))[0]
+        job = Job(self.out, ready["id"])
+        ev = read(job.path / "evidence.json")
+        a = {"path": "img/全貌.jpg", "at": 0.3}
+        b = {"path": "img/开关.jpg", "at": 2.2, "crop": [320, 35, 40, 30]}
+        c = {"path": "img/稍后.jpg", "at": 2.6}
+        proof = selected(job, ev, [a, b, c])
+        path = Path(proof["directory"])
+        original_a, original_b, _ = [(path / n).read_bytes() for n in proof["originals"]]
+        changed = dict(b, crop=[0, 0, 80, 60])
+        with patch("review.snap", side_effect=ValueError("frame unavailable")):
+            with self.assertRaisesRegex(ValueError, "frame unavailable"):
+                selected(job, ev, [b, a, changed])
+        self.assertEqual([(path / n).read_bytes() for n in proof["originals"][:2]], [original_a, original_b])
+        with patch("review.snap", wraps=snap) as render:
+            second = selected(job, ev, [b, a, changed])
+        self.assertEqual(len(render.call_args_list), 1)
+        self.assertEqual([(path / n).read_bytes() for n in second["originals"][:2]], [original_b, original_a])
+        (path / second["originals"][0]).write_bytes(b"unreadable")
+        draft, manifest = job.path / "draft.md", job.path / "frames.json"
+        draft.write_text(md("", True).replace("## 总结回顾", "![起始状态](img/更名.jpg)\n\n## 总结回顾"), encoding="utf-8")
+        save(manifest, [dict(a, path="img/更名.jpg"), b])
+        with patch("publish.snap", wraps=snap) as render:
+            note = Path(finish(job, draft, manifest)["note"])
+        self.assertEqual([call.args[1] for call in render.call_args_list], [2.2])
+        assets = note.parent / "assets" / note.stem
+        self.assertEqual((assets / "更名.jpg").read_bytes(), original_a)
+        self.assertEqual((assets / "开关.jpg").read_bytes(), original_b)
 
     def test_embedded_mp4_subtitle_and_browser_request(self):
         self.fixture()

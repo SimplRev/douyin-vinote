@@ -20,7 +20,7 @@ from common import (
     save,
 )
 from runtime import attach, home, interpreter, REV
-from depth import DEFAULT_BODY_PERCENT
+from depth import DEFAULT_BODY_PERCENT, LEGACY_BODY_PERCENT
 from media import chromium, obtain, snap
 from publish import finish, recover_publication, frame_spec
 
@@ -63,6 +63,17 @@ def prepare(key, source, args):
                 else "agent-background",
             }
         meta = meta or job.start(source)
+        if "min_body_percent" not in meta:
+            previous_evidence = job.path / "evidence.json"
+            percent = DEFAULT_BODY_PERCENT
+            if previous_evidence.is_file():
+                # Older jobs recorded their promised floor only in the evidence.
+                try:
+                    percent = read(previous_evidence)["depth"]["minimum_percent"]
+                except (ValueError, KeyError, TypeError):
+                    percent = LEGACY_BODY_PERCENT
+            meta["min_body_percent"] = percent
+            save(job.path / "job.json", meta)
         for supplied in (args.receipt, args.captions):
             if supplied:
                 job.protect_input(supplied)
@@ -82,7 +93,7 @@ def prepare(key, source, args):
             args.language,
             args.fast,
             not args.no_ocr,
-            minimum_percent=meta.get("min_body_percent", DEFAULT_BODY_PERCENT),
+            minimum_percent=meta["min_body_percent"],
         )
         return {"id": key, "status": "ready", "work": str(job.path), **result}
 
@@ -92,7 +103,7 @@ def cli():
     proportion = argparse.ArgumentParser(add_help=False)
     proportion.add_argument(
         "--min-body-percent", type=int, choices=range(101), metavar="0..100",
-        help="本篇正文相对中文转录的最低百分比，默认 80；准备阶段设置后发布时沿用",
+        help=f"长中文讲解防止过短的下限，新任务默认 {DEFAULT_BODY_PERCENT}%%，准备后沿用",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor")
@@ -133,7 +144,7 @@ def cli():
             mode = s.add_mutually_exclusive_group(required=True)
             mode.add_argument("--range", nargs=2, type=float, metavar=("START", "END"), help="从既有采样帧浏览时间区间")
             mode.add_argument("--frames", type=Path, help="按成稿清单导出高清图，并返回核对总览")
-            s.add_argument("--text", action="store_true", help="同时返回区间内的完整候选识字线索")
+            s.add_argument("--text", action="store_true", help="返回区间候选的已有文字，或对清单中的高清裁图就地识字")
     s = sub.add_parser("transcribe", help="只输入音轨，完整转录至新 JSON")
     s.add_argument("audio", type=Path)
     s.add_argument("--result", type=Path, required=True)
@@ -318,10 +329,8 @@ def main():
                 ev = read(job.path / "evidence.json")
                 if args.range is not None:
                     output(interval(job, ev, args.range, args.text))
-                elif args.text:
-                    raise ValueError("--text 与 --range 一起使用")
                 else:
-                    output(selected(job, ev, read(args.frames)))
+                    output(selected(job, ev, read(args.frames), with_text=args.text))
             else:
                 ev = read(job.path / "evidence.json")
                 at, crop = frame_spec({"at": args.at, "crop": args.crop}, ev)

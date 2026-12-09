@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 import re
 import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 
 from common import digest, read, save
@@ -71,9 +72,9 @@ def interval(job, evidence, bounds, with_text=False):
     return result
 
 
-def reviewed_hashes(job, points, media_hash=None):
-    """A sidecar is optional on old jobs; only the same original and crops qualify."""
-    empty = [None] * len(points)
+def reviewed_matches(job, points, media_hash=None):
+    """Return the old file slot and checksum for each exact time and crop."""
+    empty = [(i, None) for i in range(1, len(points) + 1)]
     directory = job.review_dir()
     if not points or directory is None:
         return empty
@@ -82,16 +83,25 @@ def reviewed_hashes(job, points, media_hash=None):
         return empty
     try:
         record = read(index)
-        if not isinstance(record, dict) or record.get("points") != points:
-            return empty
-        hashes = record["images"]
-        if not isinstance(hashes, list) or len(hashes) != len(points):
+        old_points, hashes = record["points"], record["images"]
+        if not isinstance(old_points, list) or not isinstance(hashes, list) or len(hashes) != len(old_points):
             return empty
         if record["source"] != (media_hash or digest(job.path / "media.mkv")):
             return empty
-        return [v if isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) else None for v in hashes]
-    except (OSError, ValueError, KeyError):
+        locations = {}
+        for i, ((at, crop), checksum) in enumerate(zip(old_points, hashes), 1):
+            if isinstance(checksum, str) and re.fullmatch(r"[0-9a-f]{64}", checksum):
+                locations[(at, tuple(crop) if crop is not None else None)] = (i, checksum)
+        return [locations.get((at, tuple(crop) if crop is not None else None), fallback)
+                for (at, crop), fallback in zip(points, empty)]
+    except (OSError, ValueError, KeyError, TypeError):
         return empty
+
+
+def reviewed_hashes(job, points, media_hash=None):
+    """Checksums for callers that address cached files by their current slot."""
+    return [checksum if slot == i else None for i, (slot, checksum) in
+            enumerate(reviewed_matches(job, points, media_hash), 1)]
 
 
 def copy_reviewed(directory, number, checksum, target):
@@ -108,7 +118,7 @@ def copy_reviewed(directory, number, checksum, target):
     return False
 
 
-def selected(job, evidence, entries):
+def selected(job, evidence, entries, with_text=False):
     if not isinstance(entries, list):
         raise ValueError("截图清单需为数组")
     points = [list(frame_spec(f, evidence)) for f in entries]
@@ -117,18 +127,21 @@ def selected(job, evidence, entries):
     media = job.path / "media.mkv"
     media_hash = digest(media)
     directory = job.review_dir(create=True)
-    hashes = reviewed_hashes(job, points, media_hash)
-    sheets, originals, rows = [], [], []
+    matches = reviewed_matches(job, points, media_hash)
+    sheets, originals, rows, hashes = [], [], [], []
     with TemporaryDirectory(dir=directory) as tmp:
-        stage = Path(tmp) / "frame.jpg"
-        for i, (at, crop) in enumerate(points):
-            if not copy_reviewed(directory, i + 1, hashes[i], stage):
+        for i, ((at, crop), (slot, checksum)) in enumerate(zip(points, matches), 1):
+            name = f"reviewed-{i}.jpg"
+            stage = Path(tmp) / name
+            if not copy_reviewed(directory, slot, checksum, stage):
                 snap(media, at, stage, crop)
-                hashes[i] = digest(stage)
-            target = directory / f"reviewed-{i + 1}.jpg"
-            stage.replace(target)
-            originals.append(target.name)
-            rows.append((target, f"#{i + 1}  {at:g}s"))
+                checksum = digest(stage)
+            hashes.append(checksum)
+            originals.append(name)
+            rows.append((directory / name, f"#{i}  {at:g}s"))
+        # Stage the entire group before replacing slots that a later entry may reuse.
+        for name in originals:
+            (Path(tmp) / name).replace(directory / name)
         for i in range(0, len(rows), 6):
             path = directory / f"review-sheet-{i // 6 + 1}.jpg"
             stage = Path(tmp) / "sheet.jpg"
@@ -136,4 +149,20 @@ def selected(job, evidence, entries):
             stage.replace(path)
             sheets.append(str(path))
     save(directory / INDEX, {"source": media_hash, "points": points, "images": hashes})
-    return {"sheets": sheets, "directory": str(directory), "originals": originals}
+    result = {"sheets": sheets, "directory": str(directory), "originals": originals}
+    if with_text:
+        from evidence import ocr_backend, recognize
+
+        try:
+            backend = ocr_backend()
+            if backend:
+                lines = recognize([directory / name for name in originals], backend)
+                result["ocr"] = [
+                    {"path": entry["path"], "text": lines.get(name, [])}
+                    for entry, name in zip(entries, originals)
+                ]
+            else:
+                result["ocr_warning"] = "未检测到中文识字引擎，请查看合图或原图"
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            result["ocr_warning"] = f"本次识字未完成（{type(exc).__name__}），请查看合图或原图"
+    return result

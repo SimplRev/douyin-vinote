@@ -3,7 +3,8 @@
 import re
 
 
-DEFAULT_BODY_PERCENT = 80
+DEFAULT_BODY_PERCENT = 55
+LEGACY_BODY_PERCENT = 80
 MIN_SPEECH_UNITS = 600
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]")
 UNITS = re.compile(HAN.pattern + r"|[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*")

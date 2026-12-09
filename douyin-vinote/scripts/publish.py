@@ -8,10 +8,10 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from common import canonical_video_url, read, save, safe_name
-from depth import DEFAULT_BODY_PERCENT, check_depth
+from depth import LEGACY_BODY_PERCENT, check_depth
 from library import complete_move, store_note
 from media import command, frame_spec, snap
-from review import copy_reviewed, reviewed_hashes
+from review import copy_reviewed, reviewed_matches
 
 
 def inspect_markdown(text, source, local, *, alternate_source=None):
@@ -100,7 +100,7 @@ def finish(
     )
     _, wanted = inspect_markdown(text, source, local, alternate_source=alternate)
     if min_body_percent is None:
-        min_body_percent = evidence.get("depth", {}).get("minimum_percent", DEFAULT_BODY_PERCENT)
+        min_body_percent = evidence.get("depth", {}).get("minimum_percent", LEGACY_BODY_PERCENT)
     depth = check_depth(text, evidence.get("speech", {}), min_body_percent)
     entries = read(frames) if frames else []
     if not isinstance(entries, list) or len(
@@ -116,9 +116,9 @@ def finish(
 
         pictures = Path(staging)
         points = [list(frame_spec(item, evidence)) for item in entries]
-        hashes = reviewed_hashes(job, points)
+        matches = reviewed_matches(job, points)
         reviewed = job.review_dir()
-        for number, (item, (at, crop), checksum) in enumerate(zip(entries, points, hashes), 1):
+        for item, (at, crop), (number, checksum) in zip(entries, points, matches):
             dest = pictures / Path(item["path"]).name
             if not copy_reviewed(reviewed, number, checksum, dest):
                 snap(job.path / "media.mkv", at, dest, crop)
