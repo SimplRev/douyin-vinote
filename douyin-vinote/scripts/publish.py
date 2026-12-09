@@ -6,12 +6,13 @@ import os
 import re
 import shutil
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
-from common import read, save, safe_name
+from common import canonical_video_url, read, save, safe_name
 from media import command, snap
 
 
-def inspect_markdown(text, source, local):
+def inspect_markdown(text, source, local, *, alternate_source=None):
     lines = text.strip().splitlines()
     if not lines or not lines[0].startswith("# ") or not lines[0][2:].strip():
         raise ValueError("第一行需要内容标题")
@@ -21,11 +22,14 @@ def inspect_markdown(text, source, local):
     top = [line.strip() for line in lines[1 : heads[0]] if line.strip()]
     if not top or not top[0].startswith(">"):
         raise ValueError("标题之后需要引用块，注明原视频来源")
-    if (
-        not local
-        and not re.search(r"\[[^]\n]+\]\(" + re.escape(source) + r"\)", top[0])
-    ) or (local and "本地" not in top[0]):
-        raise ValueError("来源行需要指向本次输入的原视频，本地作品需注明本地来源")
+    if local and "本地" not in top[0]:
+        raise ValueError("本地作品需注明本地来源")
+    if not local and not any(
+        re.search(r"\[[^]\n]+\]\(" + re.escape(url) + r"\)", top[0])
+        for url in (source, alternate_source)
+        if url
+    ):
+        raise ValueError("请将来源行的原视频链接指向 " + source)
     intro = next((line for line in top[1:] if not line.startswith(">")), "")
     if not intro or intro.startswith(("```", "![", "#", "-", "|")):
         raise ValueError("请在来源之后添加一句简介")
@@ -111,9 +115,16 @@ def finish(job, draft, frames, new=False):
         return {"status": "existing", "note": str(previous)}
     evidence = read(job.path / "evidence.json")
     text = draft.read_text(encoding="utf-8-sig").strip() + "\n"
-    title, wanted = inspect_markdown(
-        text, evidence["source"], job.key.startswith("local-")
+    submitted = evidence["source"]
+    local = job.key.startswith("local-")
+    source = submitted if local else canonical_video_url(job.key)
+    # Drafts with a previously valid public link can still be published.
+    alternate = (
+        submitted
+        if not local and not urlsplit(submitted).path.startswith("/user/")
+        else None
     )
+    title, wanted = inspect_markdown(text, source, local, alternate_source=alternate)
     entries = read(frames) if frames else []
     if not isinstance(entries, list) or len(
         {e["path"].casefold() for e in entries}

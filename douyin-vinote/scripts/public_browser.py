@@ -69,17 +69,19 @@ def public_detail(identifier, scratch, browser=None):
 
 
 if __name__ == "__main__":
-    import re
+    from common import canonical_video_url
 
-    if not re.fullmatch(r"\d{10,25}", sys.argv[1]):
-        raise SystemExit("无效的作品 ID")
+    try:
+        url = canonical_video_url(sys.argv[1])
+    except ValueError as exc:
+        raise SystemExit(str(exc))
     attach()
     from backend.services.douyin_web import detail, DouyinError
 
     try:
         print(
             json.dumps(
-                detail("https://www.douyin.com/video/" + sys.argv[1]),
+                detail(url),
                 ensure_ascii=False,
             )
         )

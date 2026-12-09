@@ -9,7 +9,16 @@ import shutil
 import subprocess
 import sys
 
-from common import Job, LINK, SKILL, identify, output_root, read, save
+from common import (
+    Job,
+    LINK,
+    SKILL,
+    canonical_video_url,
+    identify,
+    output_root,
+    read,
+    save,
+)
 from runtime import attach, home, interpreter, REV
 from media import chromium, obtain, snap
 from publish import finish, recover_publication, frame_spec
@@ -126,10 +135,13 @@ def batch(args):
         raise ValueError("一份交接、文件或字幕只对应一个作品，请逐项 prepare")
     seen, results = set(), []
     for item in items:
+        navigation = {}
         try:
             key, source = identify(item)
+            if not key.startswith("local-"):
+                navigation["canonical_url"] = canonical_video_url(key)
             if key in seen:
-                results.append({"id": key, "status": "duplicate"})
+                results.append({"id": key, "status": "duplicate", **navigation})
                 continue
             seen.add(key)
             if args.cmd == "plan":
@@ -137,15 +149,18 @@ def batch(args):
                 results.append(
                     {
                         "id": key,
+                        **navigation,
                         "source": source,
                         "status": "existing" if previous else "pending",
                         "note": str(previous) if previous else None,
                     }
                 )
             else:
-                results.append(prepare(key, source, args))
+                results.append({**prepare(key, source, args), **navigation})
         except Exception as exc:
-            results.append({"status": "failed", "item": item, "error": str(exc)})
+            results.append(
+                {"status": "failed", "item": item, "error": str(exc), **navigation}
+            )
     output(results)
     return int(any(r["status"] == "failed" for r in results))
 

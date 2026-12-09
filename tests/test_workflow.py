@@ -102,6 +102,78 @@ class Workflow(unittest.TestCase):
         ):
             self.assertEqual(chromium(), str(fake))
 
+    def test_collection_modal_produces_one_browser_target(self):
+        profile = "https://www.douyin.com/user/self/"
+        favorite = profile + "?from_tab_name=main&modal_id=" + ID + "&showTab=like"
+        direct = "https://www.douyin.com/video/" + ID
+        planned = json.loads(self.note("plan", favorite, direct, "--output", self.out))
+        self.assertEqual([r["status"] for r in planned], ["pending", "duplicate"])
+        self.assertEqual([r["canonical_url"] for r in planned], [direct, direct])
+        self.assertEqual(planned[0]["source"], favorite)
+        waiting = json.loads(self.note("prepare", favorite, "--output", self.out))[0]
+        self.assertEqual(
+            (waiting["status"], waiting["canonical_url"]), ("needs_browser", direct)
+        )
+        other = "1234567890123456789"
+        results = json.loads(
+            self.note(
+                "plan",
+                profile,
+                favorite + "&modal_id=" + other,
+                direct + "?modal_id=" + other,
+                direct,
+                "--output",
+                self.out,
+                good=False,
+            )
+        )
+        self.assertEqual(
+            [r["status"] for r in results], ["failed", "failed", "failed", "pending"]
+        )
+        self.assertIn("列表", results[0]["error"])
+
+    def test_collection_source_link_survives_resume(self):
+        self.fixture()
+        favorite = "https://www.douyin.com/user/self/?modal_id=" + ID + "&showTab=like"
+        direct = "https://www.douyin.com/video/" + ID
+        raw = json.loads(self.note("plan", self.raw, "--output", self.out))[0]
+        self.assertNotIn("canonical_url", raw)
+        record = json.loads(
+            self.note(
+                "prepare",
+                favorite,
+                "--video",
+                self.raw,
+                "--no-ocr",
+                "--output",
+                self.out,
+            )
+        )[0]
+        self.assertEqual(record["canonical_url"], direct)
+        index = Path(record["index"])
+        evidence = json.loads(index.read_text(encoding="utf-8"))
+        self.assertEqual(evidence["source"], favorite)
+        self.assertEqual(evidence.pop("canonical_url"), direct)
+        self.assertIn(direct, Path(record["evidence"]).read_text(encoding="utf-8"))
+        # A v0.1.0 job has only the submitted URL in its evidence.
+        index.write_text(json.dumps(evidence), encoding="utf-8")
+        draft = self.base / "笔记草稿.md"
+        args = ["publish", ID, "--draft", draft, "--output", self.out]
+        draft.write_text(
+            md(favorite).replace("![开关点亮后的局部](img/开关.jpg)", ""),
+            encoding="utf-8",
+        )
+        self.assertIn(direct, self.note(*args, good=False))
+        draft.write_text(
+            md(direct).replace("![开关点亮后的局部](img/开关.jpg)", ""),
+            encoding="utf-8",
+        )
+        published = Path(json.loads(self.note(*args))["note"]).read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(direct, published)
+        self.assertNotIn("/user/self", published)
+
     def test_install_alias_update_and_conflict(self):
         src = self.base / "工程"
         src.mkdir()

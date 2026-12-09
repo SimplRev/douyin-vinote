@@ -10,7 +10,7 @@ import shutil
 import sys
 import wave
 
-from common import SKILL, read, save
+from common import SKILL, canonical_video_url, read, save
 from media import command, ff
 from runtime import attach, home
 
@@ -316,8 +316,11 @@ def build(job, info, sidecar=None, asr="auto", lang="zh", fast=False, ocr=True):
         "scanned": scanned,
         "warnings": warnings,
     }
-    save(job.path / "evidence.json", data)
     lines = ["作品 " + job.key, "语音证据 " + words["method"], *warnings, ""]
+    if not job.key.startswith("local-"):
+        data["canonical_url"] = canonical_video_url(job.key)
+        lines.insert(1, "原视频 " + data["canonical_url"])
+    save(job.path / "evidence.json", data)
 
     def timestamp(t):
         return f"{int(t) // 60:02d}:{int(t) % 60:02d}"

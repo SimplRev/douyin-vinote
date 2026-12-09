@@ -12,7 +12,8 @@ import time
 import shutil
 
 SKILL = Path(__file__).resolve().parents[1]
-ID = re.compile(r"(?:\d{10,25}|local-[a-f0-9]{20})\Z")
+VIDEO_ID = re.compile(r"[0-9]{10,25}")
+ID = re.compile(r"(?:[0-9]{10,25}|local-[a-f0-9]{20})\Z")
 LINK = re.compile(r"https?://[^\s<>\"，。；！、）】]+")
 SITES = {
     "www.douyin.com",
@@ -73,6 +74,12 @@ def safe_name(value):
     return name
 
 
+def canonical_video_url(key):
+    if not VIDEO_ID.fullmatch(key):
+        raise ValueError("无效的视频作品 ID")
+    return f"https://www.douyin.com/video/{key}"
+
+
 def parse_url(value):
     u = urlsplit(value)
     if (
@@ -83,15 +90,23 @@ def parse_url(value):
         or u.port not in (None, 443, 80)
     ):
         raise ValueError("需要抖音单条作品或分享链接")
-    m = re.search(r"/(?:share/)?(video|note)/(\d{10,25})(?:/|$)", u.path)
+    m = re.search(rf"/(?:share/)?(video|note)/({VIDEO_ID.pattern})(?:/|$)", u.path)
     if m and m[1] == "note":
         raise ValueError("链接指向图文作品，当前仅支持视频")
-    if m:
-        return m[2]
-    modal = parse_qs(u.query).get("modal_id", [])
-    return (
-        modal[0] if len(modal) == 1 and re.fullmatch(r"\d{10,25}", modal[0]) else None
-    )
+    modal = parse_qs(u.query, keep_blank_values=True).get("modal_id")
+    if modal is not None:
+        if (
+            len(modal) != 1
+            or not VIDEO_ID.fullmatch(modal[0])
+            or (m and m[2] != modal[0])
+        ):
+            raise ValueError("链接中的作品编号无效或有歧义，请复制单条作品的链接")
+        return modal[0]
+    if not m and u.path.startswith("/user/"):
+        raise ValueError(
+            "这个链接只指向个人列表，请点开一条作品，再复制带 modal_id 或 /video/ 的链接"
+        )
+    return m[2] if m else None
 
 
 def identify(value):
