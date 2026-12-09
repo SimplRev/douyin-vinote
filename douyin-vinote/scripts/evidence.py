@@ -136,7 +136,8 @@ def speech(job, info, sidecar, mode, lang):
 
 
 def frame_candidates(job, duration, fast=False):
-    from PIL import Image, ImageChops, ImageStat
+    import numpy as np
+    from PIL import Image, ImageChops
 
     folder = job.path / ("previews-fast" if fast else "previews")
     folder.mkdir(exist_ok=True)
@@ -182,12 +183,12 @@ def frame_candidates(job, duration, fast=False):
         if previous is not None:
             diff = ImageChops.difference(previous, gray)
             # A changed label or checkbox in one tile must survive even when most of the UI is identical.
-            tiles = [
-                ImageStat.Stat(diff.crop((x, y, x + 18, y + 16))).mean[0]
-                for y in range(0, 96, 16)
-                for x in range(0, 144, 18)
-            ]
-            score = max(tiles) + sum(tiles) / len(tiles)
+            tiles = (
+                np.asarray(diff).reshape(6, 16, 8, 18).sum(axis=(1, 3), dtype=np.uint32)
+            )
+            score = (int(tiles.max()) * tiles.size + int(tiles.sum())) / (
+                tiles.size * 16 * 18
+            )
         candidates.append((i, score))
         previous = gray
     slots = min(18, max(2, math.ceil(duration / 15)))

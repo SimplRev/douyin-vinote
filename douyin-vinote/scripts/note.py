@@ -100,15 +100,20 @@ def cli():
         s.add_argument("--no-ocr", action="store_true")
         s.add_argument("--fast", action="store_true")
         s.add_argument("--new", action="store_true")
-    for key in ("publish", "frame"):
+    for key in ("publish", "frame", "migrate"):
         s = sub.add_parser(key)
         s.add_argument("id")
         s.add_argument("--output", type=Path)
+        if key in {"publish", "migrate"}:
+            s.add_argument(
+                "--title", required=key == "migrate", help="核对过的原片标题"
+            )
+            s.add_argument("--published-date", help="原片在抖音的发布日期 YYYY-MM-DD")
         if key == "publish":
             s.add_argument("--draft", type=Path, required=True)
             s.add_argument("--frames", type=Path)
             s.add_argument("--new", action="store_true")
-        else:
+        elif key == "frame":
             s.add_argument("--at", type=float, required=True)
             s.add_argument("--crop", nargs=4, type=int)
     s = sub.add_parser("transcribe", help="只输入音轨，完整转录至新 JSON")
@@ -118,6 +123,11 @@ def cli():
     s = sub.add_parser("ego-receipt", help="为已核对的 Ego 独立任务页产生交接文件")
     s.add_argument("id")
     s.add_argument("--space", type=int, required=True)
+    s.add_argument(
+        "--open",
+        action="store_true",
+        help="在任务页打开直达链接并复用页面已加载的作品信息",
+    )
     s.add_argument("--page", default="p1")
     s.add_argument("--file", type=Path, required=True)
     return p.parse_args()
@@ -145,7 +155,11 @@ def batch(args):
                 continue
             seen.add(key)
             if args.cmd == "plan":
-                previous = Job(output_root(args.output), key).prior()
+                job = Job(output_root(args.output), key)
+                if (job.path / "publishing.json").is_file():
+                    with job.locked():
+                        recover_publication(job)
+                previous = job.prior()
                 results.append(
                     {
                         "id": key,
@@ -228,6 +242,7 @@ def main():
             raise ValueError("需要作品数字 ID")
         inp = {
             "space": args.space,
+            "open": args.open,
             "page": args.page,
             "id": args.id,
             "file": str(args.file.resolve()),
@@ -264,7 +279,20 @@ def main():
         with job.locked():
             recover_publication(job)
             if args.cmd == "publish":
-                output(finish(job, args.draft, args.frames, args.new))
+                output(
+                    finish(
+                        job,
+                        args.draft,
+                        args.frames,
+                        args.new,
+                        original_title=args.title,
+                        published_date=args.published_date,
+                    )
+                )
+            elif args.cmd == "migrate":
+                from library import migrate
+
+                output(migrate(job, args.title, args.published_date))
             else:
                 ev = read(job.path / "evidence.json")
                 at, crop = frame_spec({"at": args.at, "crop": args.crop}, ev)

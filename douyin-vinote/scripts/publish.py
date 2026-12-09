@@ -1,4 +1,4 @@
-"""Validate reader-facing Markdown and publish one portable directory."""
+"""Validate reader-facing Markdown and publish a note to the library."""
 
 from pathlib import Path
 import math
@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from common import canonical_video_url, read, save, safe_name
+from library import complete_move, store_note
 from media import command, snap
 
 
@@ -109,7 +110,7 @@ def frame_spec(item, evidence):
     return at, crop
 
 
-def finish(job, draft, frames, new=False):
+def finish(job, draft, frames, new=False, *, original_title=None, published_date=None):
     previous = job.prior()
     if previous and (not new or not job.path.exists()):
         return {"status": "existing", "note": str(previous)}
@@ -124,7 +125,7 @@ def finish(job, draft, frames, new=False):
         if not local and not urlsplit(submitted).path.startswith("/user/")
         else None
     )
-    title, wanted = inspect_markdown(text, source, local, alternate_source=alternate)
+    _, wanted = inspect_markdown(text, source, local, alternate_source=alternate)
     entries = read(frames) if frames else []
     if not isinstance(entries, list) or len(
         {e["path"].casefold() for e in entries}
@@ -133,49 +134,33 @@ def finish(job, draft, frames, new=False):
     if {e["path"] for e in entries} != wanted:
         raise ValueError("截图清单与 Markdown 图链不一致")
     diagrams(text, job.path)
-    filename = "笔记.md"
-    stem = safe_name(title) + "_" + job.key
-    target = job.root / stem
-    revision = 1
-    while target.exists():
-        revision += 1
-        target = job.root / f"{stem}_v{revision}"
-    with TemporaryDirectory(prefix="publish-", dir=job.path) as staging:
-        payload = Path(staging) / "result"
-        payload.mkdir()
-        if entries:
-            (payload / "img").mkdir()
+    media = evidence["media"]
+    with TemporaryDirectory(prefix="frames-", dir=job.path) as staging:
         from PIL import Image
 
+        pictures = Path(staging)
         for item in entries:
             at, crop = frame_spec(item, evidence)
-            dest = payload / item["path"]
+            dest = pictures / Path(item["path"]).name
             snap(job.path / "media.mkv", at, dest, crop)
             with Image.open(dest) as im:
                 im.verify()
-        (payload / filename).write_text(text, encoding="utf-8", newline="\n")
-        # Journal lets a retry recover an interruption between directory rename and index update.
-        save(
-            job.path / "publishing.json",
-            {
-                "note": str((target / filename).relative_to(job.root)),
-                "staged": [
-                    p.name
-                    for p in (draft, frames)
-                    if p
-                    and p.resolve().parent == job.path
-                    and p.name in {"draft.md", "frames.json"}
-                ],
-            },
+        staged = [
+            p.name
+            for p in (draft, frames)
+            if p
+            and p.resolve().parent == job.path
+            and p.name in {"draft.md", "frames.json"}
+        ]
+        result = store_note(
+            job,
+            text,
+            pictures,
+            original_title or media.get("title"),
+            published_date or media.get("published_date"),
+            staged=staged,
         )
-        payload.rename(target)
-    retained = recover_publication(job)
-    return {
-        **({"preserved": retained} if retained else {}),
-        "status": "published",
-        "note": str(target / filename),
-        "screenshots": len(entries),
-    }
+    return {"status": "published", "screenshots": len(entries), **result}
 
 
 def recover_publication(job):
@@ -183,6 +168,9 @@ def recover_publication(job):
     if not journal.is_file():
         return
     txn = read(journal)
+    if txn.get("layout") == 2:
+        with job.locked(library=True):
+            return complete_move(job, txn)
     rel = Path(txn["note"])
     if (
         rel.is_absolute()

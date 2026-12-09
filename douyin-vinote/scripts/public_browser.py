@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
+from tempfile import TemporaryDirectory
 
 from runtime import attach
 
@@ -68,6 +70,55 @@ def public_detail(identifier, scratch, browser=None):
     return json.loads(stdout)
 
 
+def dated_detail(identifier, url):
+    # The pinned ViNote detail() discards create_time. Read the same work response once.
+    from backend.services import douyin_web
+
+    with TemporaryDirectory(prefix="douyin-browser-") as directory:
+        proc, ws_url = douyin_web._launch(Path(directory))
+        try:
+            item = douyin_web._read_detail(ws_url, url)["aweme_detail"]
+        finally:
+            stop_children(proc.pid)
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=10)
+    if str(item.get("aweme_id")) != identifier:
+        raise douyin_web.DouyinError("作品详情编号不匹配")
+    video = item.get("video") or {}
+    choices = [
+        video,
+        *sorted(
+            video.get("bit_rate") or [],
+            key=lambda r: r.get("bit_rate") or 0,
+            reverse=True,
+        ),
+    ]
+    urls = next(
+        (
+            a["url_list"]
+            for choice in choices
+            if (a := choice.get("play_addr")) and a.get("url_list")
+        ),
+        [],
+    )
+    if not urls:
+        raise douyin_web.DouyinError("作品详情没有可用的播放地址")
+    created = item.get("create_time")
+    day = (
+        datetime.fromtimestamp(created, timezone(timedelta(hours=8))).date()
+        if isinstance(created, (float, int)) and 0 < created < 253402214400
+        else None
+    )
+    return dict(
+        id=identifier,
+        title=(item.get("item_title") or item.get("desc") or "").strip(),
+        published_date=day.isoformat() if day else None,
+        duration_ms=item.get("duration"),
+        play_urls=urls,
+    )
+
+
 if __name__ == "__main__":
     from common import canonical_video_url
 
@@ -76,12 +127,12 @@ if __name__ == "__main__":
     except ValueError as exc:
         raise SystemExit(str(exc))
     attach()
-    from backend.services.douyin_web import detail, DouyinError
+    from backend.services.douyin_web import DouyinError
 
     try:
         print(
             json.dumps(
-                detail(url),
+                dated_detail(sys.argv[1], url),
                 ensure_ascii=False,
             )
         )

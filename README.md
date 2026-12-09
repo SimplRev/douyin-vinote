@@ -1,8 +1,8 @@
 # douyin-vinote
 
-当前版本为 **v0.1.1**。
+当前版本为 **v0.2.0**。
 
-给 Agent 一条或一批抖音链接，得到按作者思路整理的中文笔记。每篇笔记单独成目录，配原视频链接、真实截图和总结。可以把整个目录移到 Typora 或其他 Markdown 阅读器。
+给 Agent 一条或一批抖音链接，得到按作者思路整理的中文笔记。笔记按抖音发布日期和作品原标题集中排列，配原视频链接、真实截图和总结，可直接用 Typora 打开。
 
 依赖 [ViNote 的固定版本](https://github.com/zrt-ai-lab/ViNote/tree/dd912aa4b1233f4bf10351a4e303919f49d2d076)、FFmpeg、Python 3.12 和当前 Agent。转录使用本地多语种 Whisper，成稿使用当前 Agent。没有额外的大模型 API 密钥要求。
 
@@ -36,7 +36,9 @@ py -3.12 "$skill\scripts\get_model.py"
 py -3.12 "$skill\scripts\note.py" doctor
 ```
 
-默认输出在调用命令的工作区 `outputs/抖音笔记/`。一次性覆盖时对 `plan`、`prepare`、`frame` 和 `publish` 使用同一 `--output`。成品是一份 `笔记.md` 与它实际使用的 `img/`，工作进度和已交付索引归输出根目录的 `.douyin-vinote/` 管理。
+默认输出在调用命令的工作区 `outputs/抖音笔记/`。一次性覆盖时对 `plan`、`prepare`、`frame` 和 `publish` 使用同一 `--output`。例如原片于 2026 年 12 月 4 日发布，成品为 `20261204_数学可视化.md` 和 `assets/20261204_数学可视化/`。连同对应资源目录一起移动就能继续看图。未知发布日期标记为「日期未知」。长标题以中间的 `...` 缩短，重名或显式重做添加 `_v2` 等。工作进度和作品索引放在 `.douyin-vinote/`。
+
+旧笔记仍能按链接找到。核对原视频后可用 `note migrate 作品ID --title "视频原标题" --published-date 2026-12-04` 迁移该篇，原图直接移动，正文只更新图链。
 
 ## 在新会话使用
 
@@ -49,7 +51,7 @@ flowchart TB
   A["识别作品，检查重复与已有笔记"] --> B["宿主浏览器交接原片，或读取本地视频"]
   B --> C["解码校验，字幕或本地转录，筛选画面"]
   C --> D["Agent 沿作者思路写笔记，按需补注或图解"]
-  D --> E["校验链接与截图，发布整目录，清理临时素材"]
+  D --> E["校验图链，将笔记与配图存入笔记库"]
 ```
 
 Mac 默认 Ego 独立后台页。Windows 默认当前 Agent 的后台浏览器。宿主若只能打开页面，公开作品可走 ViNote 的独立 Chrome / Edge。遇到人工验证时交给用户。实际可用能力见 [浏览器交接规约](douyin-vinote/references/browser.md)。

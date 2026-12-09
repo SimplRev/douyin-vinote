@@ -180,9 +180,12 @@ class Job:
                 raise ValueError("任务路径含符号链接，已保留现场")
 
     @contextmanager
-    def locked(self):
-        self.lock.parent.mkdir(parents=True, exist_ok=True)
-        with self.lock.open("a+b") as lock:
+    def locked(self, *, library=False):
+        path = self.lock.with_name(".library") if library else self.lock
+        if path.is_symlink():
+            raise ValueError("锁文件含符号链接")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a+b") as lock:
             if not lock.tell():
                 lock.write(b"\0")
                 lock.flush()
@@ -191,11 +194,16 @@ class Job:
                 if os.name == "nt":
                     import msvcrt
 
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    msvcrt.locking(
+                        lock.fileno(), msvcrt.LK_LOCK if library else msvcrt.LK_NBLCK, 1
+                    )
                 else:
                     import fcntl
 
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(
+                        lock,
+                        fcntl.LOCK_EX if library else fcntl.LOCK_EX | fcntl.LOCK_NB,
+                    )
             except OSError as exc:
                 raise ValueError("同一作品正在另一进程处理中") from exc
             try:

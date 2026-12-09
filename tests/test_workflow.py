@@ -13,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "douyin-vinote"
 sys.path.insert(0, str(PACKAGE / "scripts"))
-from common import identify, Job, safe_name  # noqa: E402
+from common import identify, Job, safe_name, save  # noqa: E402
 from evidence import captions  # noqa: E402
 from media import ff, probe, chromium  # noqa: E402
 from publish import inspect_markdown, diagrams  # noqa: E402
@@ -284,9 +284,13 @@ class Workflow(unittest.TestCase):
         self.assertIn("手改留存", note.read_text(encoding="utf-8"))
         moved = self.base / "移动后的笔记"
         shutil.move(str(revision.parent), moved)
-        with Image.open(moved / "img/开关.jpg") as im:
+        with Image.open(moved / "assets" / revision.stem / "开关.jpg") as im:
             im.verify()
-        self.assertIn("(img/开关.jpg)", (moved / "笔记.md").read_text(encoding="utf-8"))
+        self.assertTrue(note.name.startswith("日期未知_源 片"))
+        self.assertIn(
+            f"(<assets/{revision.stem}/开关.jpg>)",
+            (moved / revision.name).read_text(encoding="utf-8"),
+        )
 
     def test_invalid_handoff_and_retry(self):
         self.fixture()
@@ -310,6 +314,140 @@ class Workflow(unittest.TestCase):
             ],
             "browser-file",
         )
+
+    def test_original_title_date_and_root_assets(self):
+        self.fixture()
+        receipt = self.base / "交接.json"
+        receipt.write_text(
+            json.dumps(
+                dict(
+                    id=ID,
+                    page_url=URL,
+                    duration=5,
+                    file=str(self.raw),
+                    title="原片 文件标题 #话题 - 抖音",
+                    published_date="2025-03-06",
+                )
+            )
+        )
+        self.note(
+            "prepare", URL, "--receipt", receipt, "--output", self.out, "--no-ocr"
+        )
+        draft, frames = self.base / "draft.md", self.base / "frames.json"
+        draft.write_text(md(URL), encoding="utf-8")
+        frames.write_text('[{"path":"img/开关.jpg","at":2.2}]', encoding="utf-8")
+        note = Path(
+            json.loads(
+                self.note(
+                    "publish",
+                    ID,
+                    "--draft",
+                    draft,
+                    "--frames",
+                    frames,
+                    "--output",
+                    self.out,
+                )
+            )["note"]
+        )
+        self.assertEqual(note, self.out / "20250306_原片 文件标题.md")
+        self.assertTrue((self.out / "assets" / note.stem / "开关.jpg").is_file())
+        self.assertIn("<assets/20250306_原片 文件标题/开关.jpg>", note.read_text())
+        self.assertTrue(note.read_text().startswith("# 开关与作者的偏好"))
+
+    def legacy(self, key, content=None):
+        job = Job(self.out, key)
+        old = self.out / ("旧目录_" + key) / "笔记.md"
+        old.parent.mkdir(parents=True)
+        (old.parent / "img").mkdir()
+        (old.parent / "img/开关.jpg").write_bytes(b"owned screenshot bytes")
+        old.write_bytes((content or md(URL)).encode("utf-8"))
+        save(job.record, {"note": old.relative_to(self.out).as_posix()})
+        return job, old
+
+    def test_migrate_resumes_after_assets_move(self):
+        from library import migrate
+
+        text = (
+            md(URL).replace("\n", "\r\n")
+            + "\r\n手改的内容和示例 `![示例](img/其他.jpg)`。\r\n"
+        )
+        job, old = self.legacy(ID, text)
+        rename = Path.rename
+
+        def interrupt(path, dest):
+            if path.name == "note.md":
+                raise OSError("模拟发布中断")
+            return rename(path, dest)
+
+        with (
+            patch.object(Path, "rename", interrupt),
+            job.locked(),
+            self.assertRaises(OSError),
+        ):
+            migrate(job, "C# 入门", "2026-01-03")
+        self.assertTrue(old.exists())
+        result = json.loads(self.note("plan", URL, "--output", self.out))[0]
+        target = Path(result["note"])
+        self.assertEqual(target.parent, self.out)
+        self.assertEqual(
+            target.read_bytes().decode("utf-8"),
+            text.replace("](img/开关.jpg)", "](<assets/20260103_C%23 入门/开关.jpg>)"),
+        )
+        self.assertEqual(
+            (self.out / "assets" / target.stem / "开关.jpg").read_bytes(),
+            b"owned screenshot bytes",
+        )
+        self.assertFalse(old.parent.exists())
+        self.assertFalse(job.path.exists())
+        self.assertEqual(
+            json.loads(
+                self.note("migrate", ID, "--title", "C# 入门", "--output", self.out)
+            )["status"],
+            "existing",
+        )
+
+    def test_migrate_preserves_attachments_and_same_name(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from library import file_stem
+
+        jobs = [self.legacy(key) for key in (ID, "1234567890123456789")]
+        extra = jobs[0][1].parent / "手写附件.txt"
+        extra.write_text("保留", encoding="utf-8")
+        root = self.out
+
+        def migrate(pair):
+            return json.loads(
+                self.note(
+                    "migrate",
+                    pair[0].key,
+                    "--title",
+                    "同名",
+                    "--published-date",
+                    "20250306",
+                    "--output",
+                    root,
+                )
+            )
+
+        with self.assertRaisesRegex(AssertionError, "其他附件"):
+            migrate(jobs[0])
+        self.assertTrue(extra.is_file())
+        extra.rename(self.base / extra.name)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            notes = [Path(r["note"]) for r in pool.map(migrate, jobs)]
+        self.assertEqual(
+            {p.name for p in notes}, {"20250306_同名.md", "20250306_同名_v2.md"}
+        )
+        for note in notes:
+            self.assertTrue((root / "assets" / note.stem / "开关.jpg").is_file())
+        stem, meta = file_stem("长" * 60 + "保留结尾", None, ID)
+        self.assertTrue(
+            stem.startswith("日期未知_") and "..." in stem and stem.endswith("保留结尾")
+        )
+        self.assertEqual(meta["title"], "长" * 60 + "保留结尾")
+        with self.assertRaises(ValueError):
+            file_stem("错误日期", "2026-02-30", ID)
 
     def test_caption_priority_and_readers_format(self):
         self.fixture()

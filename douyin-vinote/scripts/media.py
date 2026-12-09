@@ -125,6 +125,7 @@ def obtain(job, source, *, local=None, receipt=None, public=False, browser=None)
     meta_path = job.path / "media.json"
     expected = None
     title = ""
+    published_date = None
     if receipt:
         item = read(receipt)
         if (
@@ -133,6 +134,7 @@ def obtain(job, source, *, local=None, receipt=None, public=False, browser=None)
         ):
             raise ValueError("浏览器交接的作品 ID 不匹配")
         title = item.get("title", "")
+        published_date = item.get("published_date")
         expected = float(item["duration"])
         if not math.isfinite(expected) or expected <= 0:
             raise ValueError("交接缺少活动播放器时长")
@@ -140,6 +142,12 @@ def obtain(job, source, *, local=None, receipt=None, public=False, browser=None)
         info = read(meta_path)
         if expected and abs(info["duration"] - expected) > max(2, expected * 0.015):
             raise ValueError("交接与上次已验证的视频时长不一致，已保留现有工作")
+        if receipt and (published_date or title):
+            info.update(
+                published_date=published_date or info.get("published_date"),
+                title=title or info.get("title"),
+            )
+            save(meta_path, info)
         return info
     if receipt:
         if item.get("file"):
@@ -179,6 +187,7 @@ def obtain(job, source, *, local=None, receipt=None, public=False, browser=None)
         if item["id"] != job.key:
             raise ValueError("ViNote 返回了另一个作品")
         title, route = item["title"], "vinote-public"
+        published_date = item.get("published_date")
         expected = (
             float(item["duration_ms"]) / 1000 if item.get("duration_ms") else None
         )
@@ -249,7 +258,7 @@ def obtain(job, source, *, local=None, receipt=None, public=False, browser=None)
     info["embedded_text"] = embedded.is_file() and embedded.stat().st_size > 0
     info["subtitle_streams"] = len(original["subtitles"])
     stage.replace(target)
-    info.update(title=title, route=route)
+    info.update(title=title, route=route, published_date=published_date)
     save(meta_path, info)
     for name in ("video.part", "audio.part"):
         (job.path / name).unlink(missing_ok=True)
