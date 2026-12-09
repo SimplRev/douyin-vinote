@@ -104,3 +104,7 @@ For notes backed by at least 600 comparable mainly Chinese spoken text units, th
 #### Scenario: Routine writing
 - **WHEN** the agent has sufficient evidence
 - **THEN** the normal path produces one manuscript directly from the source, reserving extra views or an edit for a named uncertainty or gap; it does not start a multi-draft grading or rewrite loop
+
+#### Scenario: The reader asks for a writing trial or a choice of styles
+- **WHEN** a reader requests an independent writing test, a retest of the writing style, or candidates to choose from
+- **THEN** four fresh writers each receive the same source material and their own distinct, suitable editorial approach, and the reader receives four complete notes and comparable excerpts before choosing the default
