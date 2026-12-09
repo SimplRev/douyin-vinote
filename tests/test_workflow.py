@@ -1,0 +1,380 @@
+"""Offline acceptance. Runs real FFmpeg, CLI, installer, validation and cleanup."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = ROOT / "douyin-vinote"
+sys.path.insert(0, str(PACKAGE / "scripts"))
+from common import identify, Job, safe_name  # noqa: E402
+from evidence import captions  # noqa: E402
+from media import ff, probe, chromium  # noqa: E402
+from publish import inspect_markdown, diagrams  # noqa: E402
+
+ID = "7708631832333956459"
+URL = "https://www.douyin.com/jingxuan?modal_id=" + ID
+
+
+def shell(args, cwd, good=True):
+    result = subprocess.run(
+        [str(x) for x in args],
+        cwd=cwd,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if (result.returncode == 0) != good:
+        raise AssertionError(f"{result.returncode}: {result.stdout} {result.stderr}")
+    return result.stdout.strip() if good else result.stdout + result.stderr
+
+
+def md(url, local=False):
+    source = (
+        "> 来源：用户提供的本地视频" if local else f"> 原视频：[打开抖音原片]({url})"
+    )
+    return f"# 开关与作者的偏好\n\n{source}\n\n一位作者展示了自己喜欢的设置。\n\n## 作者偏爱深色\n\n这是一种偏好。\n\n![开关点亮后的局部](img/开关.jpg)\n\n## 总结回顾\n\n从开关的变化可以看出偏好如何体现在界面上。\n"
+
+
+class Workflow(unittest.TestCase):
+    def setUp(self):
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        self.scratch = TemporaryDirectory(dir=ROOT / "tmp", prefix="验收 空间-")
+        self.base = Path(self.scratch.name)
+        self.addCleanup(self.scratch.cleanup)
+        self.raw = self.base / "源 片.mkv"
+        self.out = self.base / "笔 记"
+        self.cli = PACKAGE / "scripts/note.py"
+
+    def note(self, *args, good=True):
+        return shell([sys.executable, self.cli, *args], self.base, good)
+
+    def fixture(self):
+        # One small yellow switch appears for 1/2 second, the rest stays identical.
+        ff(
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x303030:s=480x240:r=24:d=5",
+                "-vf",
+                "drawgrid=w=40:h=40:t=1:c=0x555555,drawbox=x=327:y=42:w=18:h=12:color=yellow:t=fill:enable='between(t,2,2.49)'",
+                "-c:v",
+                "ffv1",
+                self.raw,
+            ]
+        )
+
+    def test_urls_batch_and_windows_filenames(self):
+        self.assertEqual(identify(URL), (ID, URL))
+        alt = "https://www.douyin.com/video/" + ID
+        results = json.loads(
+            self.note(
+                "plan",
+                f"分享 {URL} {alt}",
+                "无效链接",
+                alt,
+                "--output",
+                self.out,
+                good=False,
+            )
+        )
+        self.assertEqual(
+            [r["status"] for r in results],
+            ["pending", "duplicate", "failed", "duplicate"],
+        )
+        self.assertEqual(safe_name("CON.txt"), "_CON.txt")
+        self.assertNotIn(":", safe_name("参数:20 / 40?"))
+        with self.assertRaises(ValueError):
+            Job(self.out, "../../elsewhere")
+        fake = self.base / "Windows" / "Microsoft/Edge/Application/msedge.exe"
+        fake.parent.mkdir(parents=True)
+        fake.touch()
+        with patch.dict(
+            os.environ,
+            {"ProgramFiles": str(self.base / "Windows"), "DOUYIN_BROWSER": ""},
+        ):
+            self.assertEqual(chromium(), str(fake))
+
+    def test_install_alias_update_and_conflict(self):
+        src = self.base / "工程"
+        src.mkdir()
+        shutil.copytree(
+            PACKAGE, src / "douyin-vinote", ignore=shutil.ignore_patterns("__pycache__")
+        )
+        shutil.copyfile(ROOT / "install.py", src / "install.py")
+        skills = self.base / "Agent skills"
+        args = [
+            sys.executable,
+            src / "install.py",
+            "--skills-dir",
+            skills,
+            "--output",
+            self.out,
+            "--alias",
+            "my_video_notes",
+        ]
+        shell(args, self.base)
+        target = skills / "my_video_notes"
+        self.assertIn(
+            "name: my_video_notes", (target / "SKILL.md").read_text(encoding="utf-8")
+        )
+        self.assertIn(
+            'display_name: "my_video_notes"',
+            (target / "agents/openai.yaml").read_text(encoding="utf-8"),
+        )
+        self.assertIn("已是此版本", shell(args, self.base))
+        change = src / "douyin-vinote/references/editorial.md"
+        change.write_text(
+            change.read_text(encoding="utf-8") + "\n新规范\n", encoding="utf-8"
+        )
+        shell(args, self.base)
+        local = target / "references/editorial.md"
+        self.assertIn("新规范", local.read_text(encoding="utf-8"))
+        local.write_text("本地编辑", encoding="utf-8")
+        self.assertIn("独有修改", shell(args, self.base, False))
+        self.assertEqual(local.read_text(encoding="utf-8"), "本地编辑")
+        diag = json.loads(
+            shell([sys.executable, target / "scripts/note.py", "doctor"], self.base)
+        )
+        self.assertEqual(Path(diag["output"]), self.out)
+        self.assertEqual(diag["skill"], "my_video_notes")
+
+    def test_real_media_retry_publish_move_and_revision(self):
+        self.fixture()
+        self.assertFalse(probe(self.raw)["audio"])
+        outcome = json.loads(
+            self.note("prepare", self.raw, "--output", self.out, "--fast", "--no-ocr")
+        )[0]
+        self.assertEqual(outcome["method"], "visual-only")
+        key = outcome["id"]
+        work = Path(outcome["work"])
+        data = json.loads((work / "evidence.json").read_text(encoding="utf-8"))
+        self.assertTrue(any(2 <= f["at"] < 2.5 for f in data["frames"]), data["frames"])
+        self.assertLess(outcome["selected"], outcome["scanned"])
+        frame = json.loads(
+            self.note(
+                "frame",
+                key,
+                "--at",
+                "2.2",
+                "--crop",
+                320,
+                35,
+                40,
+                30,
+                "--output",
+                self.out,
+            )
+        )
+        from PIL import Image
+
+        with Image.open(frame["file"]) as im:
+            self.assertEqual(im.size, (40, 30))
+            r, g, b = im.getpixel((14, 12))
+            self.assertGreater(min(r, g) - b, 100)
+        draft = self.base / "draft.md"
+        draft.write_text(md("", True), encoding="utf-8")
+        frames = self.base / "frames.json"
+        args = [
+            "publish",
+            key,
+            "--draft",
+            draft,
+            "--frames",
+            frames,
+            "--output",
+            self.out,
+        ]
+        frames.write_text('[{"path":"img/开关.jpg","at":20}]', encoding="utf-8")
+        self.assertIn("不在视频", self.note(*args, good=False))
+        self.assertTrue((work / "media.mkv").is_file())
+        frames.write_text(
+            '[{"path":"img/开关.jpg","at":2.2,"crop":[320,35,40,30]}]', encoding="utf-8"
+        )
+        note = Path(json.loads(self.note(*args))["note"])
+        self.assertFalse(work.exists())
+        self.assertTrue(self.raw.exists())
+        note.write_text(
+            note.read_text(encoding="utf-8") + "\n手改留存\n", encoding="utf-8"
+        )
+        repeated = json.loads(self.note("prepare", self.raw, "--output", self.out))[0]
+        self.assertEqual(Path(repeated["note"]), note)
+        self.note("prepare", self.raw, "--output", self.out, "--new", "--no-ocr")
+        revision = Path(json.loads(self.note(*args, "--new"))["note"])
+        self.assertNotEqual(note, revision)
+        self.assertIn("手改留存", note.read_text(encoding="utf-8"))
+        moved = self.base / "移动后的笔记"
+        shutil.move(str(revision.parent), moved)
+        with Image.open(moved / "img/开关.jpg") as im:
+            im.verify()
+        self.assertIn("(img/开关.jpg)", (moved / "笔记.md").read_text(encoding="utf-8"))
+
+    def test_invalid_handoff_and_retry(self):
+        self.fixture()
+        receipt = self.base / "交接.json"
+        receipt.write_text(
+            json.dumps({"id": "9999999999999", "page_url": URL}), encoding="utf-8"
+        )
+        args = ["prepare", URL, "--receipt", receipt, "--output", self.out, "--no-ocr"]
+        self.assertIn("ID 不匹配", self.note(*args, good=False))
+        receipt.write_text(
+            json.dumps(
+                {"id": ID, "page_url": URL, "duration": 5, "file": str(self.raw)}
+            ),
+            encoding="utf-8",
+        )
+        good = json.loads(self.note(*args))[0]
+        self.assertEqual(good["status"], "ready")
+        self.assertEqual(
+            json.loads(Path(good["index"]).read_text(encoding="utf-8"))["media"][
+                "route"
+            ],
+            "browser-file",
+        )
+
+    def test_caption_priority_and_readers_format(self):
+        self.fixture()
+        with_audio = self.base / "声音.avi"
+        ff(
+            [
+                "-i",
+                self.raw,
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=440:d=5",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-c:v",
+                "ffv1",
+                "-c:a",
+                "pcm_s16le",
+                "-shortest",
+                with_audio,
+            ]
+        )
+        subs = self.base / "原字幕.vtt"
+        subs.write_text(
+            "WEBVTT\n\n00:00.000 --> 00:04.900\n我偏爱这个开关。\n", encoding="utf-8"
+        )
+        outcome = json.loads(
+            self.note(
+                "prepare",
+                with_audio,
+                "--captions",
+                subs,
+                "--no-ocr",
+                "--output",
+                self.out,
+            )
+        )[0]
+        self.assertEqual(outcome["method"], "captions")
+        self.assertEqual(
+            captions(subs.read_text(encoding="utf-8"))[0]["text"], "我偏爱这个开关。"
+        )
+        self.assertEqual(inspect_markdown(md(URL), URL, False)[0], "开关与作者的偏好")
+        for bad in (
+            md(URL).replace("作者偏爱深色", "00:15｜作者偏爱深色"),
+            md(URL).replace("img/开关.jpg", "../图.jpg"),
+            md(URL).replace(URL, "https://example.org"),
+            md(URL).replace("总结回顾", "小结"),
+        ):
+            with self.assertRaises(ValueError):
+                inspect_markdown(bad, URL, False)
+
+    def test_embedded_mp4_subtitle_and_browser_request(self):
+        self.fixture()
+        subtitle = self.base / "原字幕.srt"
+        subtitle.write_text(
+            "1\n00:00:00,000 --> 00:00:04,900\n看右边的开关。\n", encoding="utf-8"
+        )
+        embedded = self.base / "内嵌字幕.mp4"
+        ff(
+            [
+                "-i",
+                self.raw,
+                "-i",
+                subtitle,
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:0",
+                "-c:v",
+                "mpeg4",
+                "-c:s",
+                "mov_text",
+                "-metadata:s:s:0",
+                "language=zho",
+                embedded,
+            ]
+        )
+        ready = json.loads(
+            self.note("prepare", embedded, "--no-ocr", "--output", self.out)
+        )[0]
+        self.assertEqual(ready["method"], "captions")
+        self.assertIn(
+            "看右边的开关", Path(ready["evidence"]).read_text(encoding="utf-8")
+        )
+        waiting = json.loads(self.note("prepare", URL, "--output", self.out))[0]
+        self.assertEqual(waiting["status"], "needs_browser")
+        self.assertEqual(
+            waiting["browser"],
+            "ego-browser" if sys.platform == "darwin" else "agent-background",
+        )
+
+    def test_preserve_unowned_work_files(self):
+        self.fixture()
+        outcome = json.loads(
+            self.note("prepare", self.raw, "--output", self.out, "--no-ocr")
+        )[0]
+        work = Path(outcome["work"])
+        (work / "我的想法.txt").write_text("留下这条记录", encoding="utf-8")
+        draft, frames = work / "draft.md", work / "frames.json"
+        draft.write_text(md("", True), encoding="utf-8")
+        frames.write_text('[{"path":"img/开关.jpg","at":2.2}]', encoding="utf-8")
+        result = json.loads(
+            self.note(
+                "publish",
+                outcome["id"],
+                "--draft",
+                draft,
+                "--frames",
+                frames,
+                "--output",
+                self.out,
+            )
+        )
+        retained = Path(result["preserved"])
+        self.assertEqual(
+            (retained / "我的想法.txt").read_text(encoding="utf-8"), "留下这条记录"
+        )
+        self.assertFalse((retained / "media.mkv").exists())
+        self.assertFalse((retained / "draft.md").exists())
+        self.assertFalse(work.exists())
+        inspect_markdown(
+            md(URL).replace("这是一种偏好。", "每天 08:30 他会打开这一设置。"),
+            URL,
+            False,
+        )
+
+    def test_silent_audio_and_mermaid(self):
+        from evidence import transcribe
+
+        audio = self.base / "静音.wav"
+        ff(["-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "2", audio])
+        self.assertEqual(transcribe(audio, self.base / "检测.wav")["method"], "silent")
+        if os.environ.get("DOUYIN_MMDC") or shutil.which("mmdc"):
+            diagrams("```mermaid\nflowchart TB\n A[原图] --> B[说明]\n```\n", self.base)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

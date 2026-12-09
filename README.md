@@ -1,0 +1,57 @@
+# douyin-vinote
+
+当前版本为 **v0.1.0**。
+
+给 Agent 一条或一批抖音链接，得到按作者思路整理的中文笔记。每篇笔记单独成目录，配原视频链接、真实截图和总结。可以把整个目录移到 Typora 或其他 Markdown 阅读器。
+
+依赖 [ViNote 的固定版本](https://github.com/zrt-ai-lab/ViNote/tree/dd912aa4b1233f4bf10351a4e303919f49d2d076)、FFmpeg、Python 3.12 和当前 Agent。转录使用本地多语种 Whisper，成稿使用当前 Agent。没有额外的大模型 API 密钥要求。
+
+## 安装
+
+先装 Git、uv、Python 3.12 和可从命令行调用的 FFmpeg / ffprobe。首次下载 Python 依赖和语音模型需要网络。macOS 的画面识字使用系统 Vision，Windows 可选 Tesseract 中文语言包。安装或更新时，从本仓库运行同一个安装器。自定义 `--skills-dir` 为该 Agent 实际扫描的目录。
+
+**macOS 的通用名称**
+
+```sh
+python3 install.py
+skill="$HOME/.agents/skills/douyin-vinote"
+python3 "$skill/scripts/setup_runtime.py"
+python3 "$skill/scripts/get_model.py"
+python3 "$skill/scripts/note.py" doctor
+```
+
+**个人别名**可以在安装时指定。`--output` 设置长期笔记目录；更新时省略会沿用上次设置。安装器拒绝覆盖本地独有编辑。若网络不便，可在 `setup_runtime.py` 后加 `--index-url https://mirrors.aliyun.com/pypi/simple`，模型可用 `get_model.py --mirror modelscope`。
+
+```sh
+python3 install.py --skills-dir "$HOME/.agents/skills" --alias cfushn_douyin_vinote --output "$HOME/cfushn_agent/94_vinote"
+```
+
+**Windows PowerShell** 在源码仓库根目录执行。按所用 Agent 更换技能目录。已有本地兼容的 Whisper 模型时可设置 `$env:ASR_MODEL_DIR`。
+
+```powershell
+py -3.12 .\install.py --skills-dir "$HOME\.agents\skills"
+$skill = Join-Path $HOME '.agents\skills\douyin-vinote'
+py -3.12 "$skill\scripts\setup_runtime.py"
+py -3.12 "$skill\scripts\get_model.py"
+py -3.12 "$skill\scripts\note.py" doctor
+```
+
+默认输出在调用命令的工作区 `outputs/抖音笔记/`。一次性覆盖时对 `plan`、`prepare`、`frame` 和 `publish` 使用同一 `--output`。成品是一份 `笔记.md` 与它实际使用的 `img/`，工作进度和已交付索引归输出根目录的 `.douyin-vinote/` 管理。
+
+## 在新会话使用
+
+通用安装后，直接告诉 Agent「用 $douyin-vinote 将这几条抖音链接分别整理成适合初学者的带图笔记」，然后粘贴链接。个人别名安装后改用 `$cfushn_douyin_vinote`。仅想重做某篇时说「保留手改版，另生成一版」。首次使用前重开 Agent 的会话或刷新其技能列表。
+
+```mermaid
+flowchart TB
+  A["识别作品，检查重复与已有笔记"] --> B["宿主浏览器交接原片，或读取本地视频"]
+  B --> C["解码校验，字幕或本地转录，筛选画面"]
+  C --> D["Agent 沿作者思路写笔记，按需补注或图解"]
+  D --> E["校验链接与截图，发布整目录，清理临时素材"]
+```
+
+Mac 默认 Ego 独立后台页。Windows 默认当前 Agent 的后台浏览器。宿主若只能打开页面，公开作品可走 ViNote 的独立 Chrome / Edge。遇到人工验证时交给用户。实际可用能力见 [浏览器交接规约](douyin-vinote/references/browser.md)。
+
+## 验证
+
+[首版验收记录与 Windows 实测步骤](tests/ACCEPTANCE.md) 包含离线样例、在线作品和分项通过条件。详细写作与例外策略在 [技能入口](douyin-vinote/SKILL.md)。源码维护顺序见 [开发约定](AGENTS.md)。

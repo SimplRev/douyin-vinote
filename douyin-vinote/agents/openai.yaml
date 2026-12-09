@@ -1,0 +1,4 @@
+interface:
+  display_name: "douyin-vinote"
+  short_description: "将抖音作品整理为有原片截图、可离线阅读的中文笔记"
+  default_prompt: "用 $douyin-vinote 将以下抖音作品整理成带关键截图的中文笔记。"

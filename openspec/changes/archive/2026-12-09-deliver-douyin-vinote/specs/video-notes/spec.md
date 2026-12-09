@@ -1,0 +1,41 @@
+## ADDED Requirements
+
+### Requirement: Verified media handoff
+The skill SHALL bind online inputs to the requested Douyin work ID and accept downloaded files, split tracks, or authorized public ViNote acquisition. It SHALL validate video decoding before analysis and honor human login or verification.
+
+#### Scenario: Agent browser can only read a page
+- **WHEN** a Windows host opens a public work but cannot deliver its media
+- **THEN** the agent may use the public ViNote route and reports success only after a video is decoded
+
+#### Scenario: Mismatched work
+- **WHEN** browser evidence names a different work ID
+- **THEN** acquisition fails for that work and its siblings can continue
+
+### Requirement: Grounded reader-oriented notes
+The skill SHALL retain the source sequence, separate speaker opinions and explanatory additions, and publish a title, linked source, one-sentence introduction, content headings, relative screenshots and a final recap. Reader-visible timecodes SHALL be omitted.
+
+#### Scenario: Missing captions
+- **WHEN** a work has an audio track and lacks usable captions
+- **THEN** local ViNote ASR can transcribe the complete audio while OCR and images verify uncertain terms
+
+#### Scenario: Silent, fast, or opinion-led work
+- **WHEN** evidence consists primarily of visual changes or personal opinions
+- **THEN** the agent uses meaningful screen changes or attributed claims and adds diagrams only where they help a beginner
+
+### Requirement: Independent resumable jobs
+The skill SHALL deduplicate work IDs, preserve user edits and input files and clean only owned intermediate materials after validated publication.
+
+#### Scenario: Failure, retry, and explicit revision
+- **WHEN** an item fails or an existing note has been edited
+- **THEN** a retry can reuse surviving work, a completed note is preserved and an explicit revision receives a separate destination
+
+### Requirement: Reproducible installation
+The package SHALL provide a cross-platform installer, matching installed directory, name and display name, configurable output and diagnostics for browser, transcription and OCR.
+
+#### Scenario: Locally modified installation
+- **WHEN** an update finds an independent local edit
+- **THEN** installation stops with the existing copy intact
+
+#### Scenario: Clean Windows host
+- **WHEN** the user follows the PowerShell instructions
+- **THEN** the offline test and a separate browser handoff check can be run independently

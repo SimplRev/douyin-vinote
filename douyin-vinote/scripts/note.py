@@ -1,0 +1,275 @@
+"""Cross-platform command entrypoint. Host browsers supply work-scoped receipts."""
+
+import argparse
+import importlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from common import Job, LINK, SKILL, identify, output_root, read, save
+from runtime import attach, home, interpreter, REV
+from media import chromium, obtain, snap
+from publish import finish, recover_publication, frame_spec
+
+
+def output(value):
+    print(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def prepare(key, source, args):
+    from evidence import build
+
+    job = Job(output_root(args.output), key)
+    with job.locked():
+        recover_publication(job)
+        previous = job.prior()
+        if previous and not args.new:
+            return {"id": key, "status": "existing", "note": str(previous)}
+        cached = (job.path / "media.mkv").is_file() and (
+            job.path / "media.json"
+        ).is_file()
+        if not (
+            cached
+            or key.startswith("local-")
+            or args.receipt
+            or args.public
+            or args.video
+        ):
+            return {
+                "id": key,
+                "status": "needs_browser",
+                "source": source,
+                "browser": "ego-browser"
+                if sys.platform == "darwin"
+                else "agent-background",
+            }
+        meta = job.start(source)
+        for supplied in (args.receipt, args.captions):
+            if supplied:
+                job.protect_input(supplied)
+        info = obtain(
+            job,
+            meta["source"],
+            local=args.video,
+            receipt=args.receipt,
+            public=args.public,
+            browser=args.browser,
+        )
+        result = build(
+            job,
+            info,
+            args.captions,
+            args.asr,
+            args.language,
+            args.fast,
+            not args.no_ocr,
+        )
+        return {"id": key, "status": "ready", "work": str(job.path), **result}
+
+
+def cli():
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("doctor")
+    for key in ("plan", "prepare"):
+        s = sub.add_parser(key)
+        s.add_argument("inputs", nargs="+")
+        s.add_argument("--output", type=Path)
+        if key == "plan":
+            continue
+        routes = s.add_mutually_exclusive_group()
+        routes.add_argument("--receipt", type=Path)
+        routes.add_argument("--video", type=Path)
+        routes.add_argument("--public", action="store_true")
+        s.add_argument("--browser")
+        s.add_argument("--captions", type=Path)
+        s.add_argument("--language", default="zh", choices=["zh", "en", "ja", "auto"])
+        s.add_argument("--asr", choices=["auto", "always", "off"], default="auto")
+        s.add_argument("--no-ocr", action="store_true")
+        s.add_argument("--fast", action="store_true")
+        s.add_argument("--new", action="store_true")
+    for key in ("publish", "frame"):
+        s = sub.add_parser(key)
+        s.add_argument("id")
+        s.add_argument("--output", type=Path)
+        if key == "publish":
+            s.add_argument("--draft", type=Path, required=True)
+            s.add_argument("--frames", type=Path)
+            s.add_argument("--new", action="store_true")
+        else:
+            s.add_argument("--at", type=float, required=True)
+            s.add_argument("--crop", nargs=4, type=int)
+    s = sub.add_parser("transcribe", help="只输入音轨，完整转录至新 JSON")
+    s.add_argument("audio", type=Path)
+    s.add_argument("--result", type=Path, required=True)
+    s.add_argument("--language", choices=["zh", "en", "ja", "auto"], default="zh")
+    s = sub.add_parser("ego-receipt", help="为已核对的 Ego 独立任务页产生交接文件")
+    s.add_argument("id")
+    s.add_argument("--space", type=int, required=True)
+    s.add_argument("--page", default="p1")
+    s.add_argument("--file", type=Path, required=True)
+    return p.parse_args()
+
+
+def batch(args):
+    items = []
+    for value in args.inputs:
+        items.extend(LINK.findall(value) or [value])
+    if (
+        args.cmd == "prepare"
+        and len(items) > 1
+        and (args.receipt or args.video or args.captions)
+    ):
+        raise ValueError("一份交接、文件或字幕只对应一个作品，请逐项 prepare")
+    seen, results = set(), []
+    for item in items:
+        try:
+            key, source = identify(item)
+            if key in seen:
+                results.append({"id": key, "status": "duplicate"})
+                continue
+            seen.add(key)
+            if args.cmd == "plan":
+                previous = Job(output_root(args.output), key).prior()
+                results.append(
+                    {
+                        "id": key,
+                        "source": source,
+                        "status": "existing" if previous else "pending",
+                        "note": str(previous) if previous else None,
+                    }
+                )
+            else:
+                results.append(prepare(key, source, args))
+        except Exception as exc:
+            results.append({"status": "failed", "item": item, "error": str(exc)})
+    output(results)
+    return int(any(r["status"] == "failed" for r in results))
+
+
+def doctor():
+    from evidence import ocr_backend
+
+    upstream = home() / "ViNote"
+    rev = None
+    if (upstream / ".git").exists() and shutil.which("git"):
+        rev = subprocess.check_output(
+            ["git", "-C", upstream, "rev-parse", "HEAD"], text=True
+        ).strip()
+    try:
+        attach()
+        importlib.import_module("faster_whisper")
+        importlib.import_module("backend.services.audio_transcriber")
+        asr_ready = True
+    except (ImportError, OSError, ValueError):
+        asr_ready = False
+    return {
+        "skill": SKILL.name,
+        "python": sys.version.split()[0],
+        "runtime": str(interpreter()),
+        "output": str(output_root(None)),
+        "vinote": rev,
+        "pin_matches": rev == REV,
+        "ffmpeg": shutil.which("ffmpeg"),
+        "ffprobe": shutil.which("ffprobe"),
+        "browser_default": "ego-browser"
+        if sys.platform == "darwin"
+        else "agent-background",
+        "ego_cli": shutil.which("ego-browser"),
+        "public_browser": chromium(),
+        "browser_media_handoff": "须对具体宿主和目标作品分别实测",
+        "ocr": ocr_backend(),
+        "asr_library": asr_ready,
+        "local_model": (
+            Path(os.getenv("ASR_MODEL_DIR", home() / "models/whisper-base"))
+            / "model.bin"
+        ).is_file(),
+    }
+
+
+def main():
+    if (
+        interpreter().is_file()
+        and Path(sys.prefix).resolve() != interpreter().parent.parent.resolve()
+    ):
+        return subprocess.run(
+            [str(interpreter()), str(Path(__file__).resolve()), *sys.argv[1:]]
+        ).returncode
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    args = cli()
+    if args.cmd == "doctor":
+        output(doctor())
+    elif args.cmd in ("prepare", "plan"):
+        return batch(args)
+    elif args.cmd == "ego-receipt":
+        from common import ID
+
+        if not ID.fullmatch(args.id) or not args.id.isdecimal():
+            raise ValueError("需要作品数字 ID")
+        inp = {
+            "space": args.space,
+            "page": args.page,
+            "id": args.id,
+            "file": str(args.file.resolve()),
+        }
+        script = (
+            "const input="
+            + json.dumps(inp)
+            + ";\n"
+            + (SKILL / "scripts/ego_receipt.js").read_text(encoding="utf-8")
+        )
+        subprocess.run(
+            ["ego-browser", "nodejs"], input=script, encoding="utf-8", check=True
+        )
+    elif args.cmd == "transcribe":
+        from evidence import transcribe
+        from tempfile import TemporaryDirectory
+
+        if args.result.exists():
+            raise ValueError("结果文件已存在，请指定新文件")
+        args.result.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=args.result.parent, prefix="audio-") as tmp:
+            data = transcribe(args.audio, Path(tmp) / "audio.wav", args.language)
+            save(args.result, data)
+        output(
+            {
+                "method": data["method"],
+                "segments": len(data["segments"]),
+                "duration": data["duration"],
+                "result": str(args.result),
+            }
+        )
+    else:
+        job = Job(output_root(args.output), args.id)
+        with job.locked():
+            recover_publication(job)
+            if args.cmd == "publish":
+                output(finish(job, args.draft, args.frames, args.new))
+            else:
+                ev = read(job.path / "evidence.json")
+                at, crop = frame_spec({"at": args.at, "crop": args.crop}, ev)
+                dest = job.path / (
+                    "detail-" + str(at) + "-" + "-".join(map(str, crop or [])) + ".jpg"
+                )
+                snap(job.path / "media.mkv", at, dest, crop)
+                output({"file": str(dest)})
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (
+        ValueError,
+        OSError,
+        ImportError,
+        KeyError,
+        subprocess.SubprocessError,
+    ) as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1)
