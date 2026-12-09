@@ -291,11 +291,11 @@ def writing_brief(data, budget):
         lines.append("画面优先 · 无篇幅下限。先找动作、参数与前后变化，语音仅在有内容时使用。")
     else:
         lines.append("短讲或跨语言 · 无篇幅下限。按有依据的讲述与演示分配篇幅。")
-    lines.append("沿原顺序直接成文。重点展开原话里的追问、理由、例子、操作和例外。时间分段只用来找材料，正文按话题起标题。")
+    lines.append("一篇随原片往前讲。保留重点的例子、推导和成立条件，让前一步带出后一步。视觉演示随画面变化走。时间分段只用来找材料，正文按话题起标题。")
     lines.append("语音来源 " + speech["method"] + "。画面识字仅作线索。产品页证明它被展示过，团队选型、价格和难辨的专名要有直接依据；可用图号或时间定位。")
     if data.get("sheets"):
         lines.append(f"原片画面总览（{len(data['frames'])} 个候选，依次打开）：" + "、".join(data["sheets"]))
-        lines.append("通览后将有信息增量的界面、参数、步骤或对照与对应讲解配对。目录只列候选；需要的状态没有入选时，用 note frame --at 回看原片。最终截图按内容自选。")
+        lines.append("写到操作变化、方案差异或易混细节时，就近选能看清差别的原帧；文字已讲清可略图。同一张图能说明多点就合用。需要的状态没拍清，用 note frame --at 回看原片。")
     lines.extend(data.get("warnings", []))
     if speech.get("captions"):
         lines.append("另有原字幕，疑点可在 evidence.json 定位对照。")

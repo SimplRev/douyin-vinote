@@ -105,9 +105,9 @@ For notes backed by at least 600 comparable mainly Chinese spoken text units, th
 - **WHEN** the agent has sufficient evidence
 - **THEN** the normal path produces one manuscript directly from the source, reserving extra views or an edit for a named uncertainty or gap; it does not start a multi-draft grading or rewrite loop
 
-#### Scenario: The reader asks for a writing trial or a choice of styles
-- **WHEN** a reader requests an independent writing test, a retest of the writing style, or candidates to choose from
-- **THEN** four fresh writers each receive the same source material and their own distinct, suitable editorial approach, and the reader receives four complete notes and comparable excerpts before choosing the default
+#### Scenario: One note follows the teaching
+- **WHEN** a source develops an idea through examples, intermediate reasoning and qualifications
+- **THEN** the writer follows that progression in one manuscript, explaining how each pivotal example supports the conclusion and choosing the amount of detail by its role in the source. For a visual demonstration the observed progression of states supplies that order.
 
 ### Requirement: Visual evidence across the source
 The skill SHALL surface all current overview sheets with its writing materials, allow selecting additional moments from the original stream, and choose readable screenshots for distinct visual explanations, comparisons and state changes. Image count SHALL follow the source and editorial purpose.
@@ -116,12 +116,20 @@ The skill SHALL surface all current overview sheets with its writing materials, 
 - **WHEN** the work shows different settings, choices or outcomes in separate passages
 - **THEN** the writer inspects the overview across the video, checks the relevant states against the original frames, illustrates materially different visual evidence near its explanation, and can omit repeated imagery with no added information
 
-### Requirement: End-to-end comparative trials
-For an independent trial the skill SHALL run four distinct editorial approaches from the same original input in fresh contexts and empty, separate output locations. Each run SHALL acquire and verify its own media, prepare speech and visual evidence, select its own images, and publish a complete note. Shared installed software and model weights are permitted.
+#### Scenario: A passage benefits from a particular view
+- **WHEN** an action changes a visible state, alternatives differ on a meaningful feature, or a reader could confuse two similar settings
+- **THEN** the writer chooses a legible screen or detail near the passage and explains what to notice. A single screen may support several related points. A passage fully explained by its words can stand without an image.
 
-#### Scenario: The reader asks to choose an approach
-- **WHEN** four independent trials are run for the same online work
-- **THEN** each starts with the supplied link, keeps its own acquisition and publication evidence, and returns its own portable note with independently chosen images and a comparable excerpt; the coordinator verifies the deliverables before asking the reader to select
+### Requirement: End-to-end comparative trials
+An independent retest SHALL start one fresh writer per supplied work and deliver one note per work by default. Each run SHALL start with its original input in an empty output location, acquire and verify its own media, prepare evidence, choose images and publish its own manuscript. Shared installed software and model weights are permitted.
+
+#### Scenario: Two different videos
+- **WHEN** the reader requests one independent result per video for two works
+- **THEN** two fresh writers each produce a single complete note with the adaptive default and the coordinator verifies both against their own source material
+
+#### Scenario: The reader explicitly requests alternative versions
+- **WHEN** the reader requests several editorial variants of the same work
+- **THEN** each requested variant starts independently from the original input, publishes one note, and the reader receives the requested comparison
 
 #### Scenario: Online acquisition cannot finish
 - **WHEN** a trial cannot obtain or decode its own media after the supported recovery paths
