@@ -10,7 +10,7 @@ Ask your agent:
 
 > Install the skill from https://github.com/SimplRev/douyin-vinote, set up the local transcription model, and check that it's ready to use.
 
-It runs on macOS and Windows. The first setup downloads dependencies and a speech model. Whisper transcribes on your computer, and your current agent writes the notes. No separate language model API key is needed. For a manual install, run `python3 install.py` from the repository root (`py -3.12 install.py` on Windows), then follow the [setup guide](douyin-vinote/references/setup.md).
+It runs on macOS and Windows. The first setup downloads dependencies and a speech model. Transcription runs on your computer, and your current agent writes the notes. No separate language model API key is needed. For a manual install, run `python3 install.py` from the repository root (`py -3.12 install.py` on Windows), then follow the [setup guide](douyin-vinote/references/setup.md).
 
 ## Everyday use
 
@@ -21,6 +21,12 @@ It runs on macOS and Windows. The first setup downloads dependencies and a speec
 When sharing from Favorites or Likes, open the individual video before copying its link.
 
 By default, notes go in `outputs/抖音笔记/` under your current working directory. Each filename uses the publication date and original title. If you move the notes, take the adjacent `assets/` folder with them so the images still load.
+
+## Built with ViNote
+
+We use [ViNote](https://github.com/zrt-ai-lab/ViNote) for local transcription and as a fallback for fetching public Douyin videos. Thanks to its author and contributors for sharing their work.
+
+This project uses the [MIT License](LICENSE). ViNote retains its [upstream MIT license and copyright notice](https://github.com/zrt-ai-lab/ViNote/blob/dd912aa4b1233f4bf10351a4e303919f49d2d076/LICENSE).
 
 ## Agent guide
 
