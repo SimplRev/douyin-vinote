@@ -2,7 +2,7 @@
 name: douyin-vinote
 description: 将一个或多个抖音作品链接、分享口令中的链接或用户给的本地视频整理成中文 Markdown 笔记，按原讲述顺序配真实截图、相对图链与总结。用于视频转笔记、批量收藏整理、无字幕转录和无声操作演示。支持 macOS、Windows 及不同 Agent 的后台浏览器。
 metadata:
-  version: "0.8.1"
+  version: "0.8.2"
 ---
 
 # 抖音视频笔记

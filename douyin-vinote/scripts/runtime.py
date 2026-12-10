@@ -15,6 +15,8 @@ PACKAGES = [
     "openai==2.6.1",
     "faster-whisper==1.2.0",
     "ctranslate2==4.6.0",
+    # The Windows wheel imports pkg_resources at startup.
+    "setuptools==80.9.0; sys_platform == 'win32'",
     "requests==2.34.2",
     "huggingface-hub==0.36.2",
     "tokenizers==0.22.1",
