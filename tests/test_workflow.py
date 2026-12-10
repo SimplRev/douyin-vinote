@@ -577,12 +577,13 @@ class Workflow(unittest.TestCase):
                 "frames": [{"id": "f1", "at": 8, "text": [long_hint]}, {"id": "f2", "at": 102}]}
         result = writing_brief(data, speech_budget(speech))
         self.assertLess(result.index("无篇幅下限"), result.index("材料 00:00"))
-        self.assertLess(result.index("团队选型"), result.index("材料 00:00"))
+        self.assertLess(result.index("captions"), result.index("材料 00:00"))
         for row in rows:
             self.assertEqual(result.count(row["text"]), 1)
         self.assertIn("为什么要测试？ 先加一个真实样例。", result)
         self.assertIn("控件名称", result)
         self.assertIn("新参数", result)
+        self.assertLess(result.index("画面 f1"), result.index("只有符合规则"))
         self.assertLess(result.index("画面 f1"), result.index("但这里有个例外"))
         self.assertLess(result.index("但这里有个例外"), result.index("画面 f2"))
         self.assertEqual(data["frames"][0]["text"], [long_hint])
@@ -591,14 +592,130 @@ class Workflow(unittest.TestCase):
         spoken = "沿售后案例解释先查订单、再等审批的原因。" * 40
         clue = "起点" + "甲" * 60 + "关键控件" + "乙" * 60 + "终点"
         speech = {"method": "captions", "segments": [{"start": 0, "text": spoken}]}
-        frames = [{"id": "f1", "at": 2, "text": [clue]}, {"id": "f2", "at": 100, "text": [clue]}]
-        data = {"id": ID, "speech": speech, "media": {"duration": 130}, "frames": frames}
+        frames = [{"id": "f1", "at": 2, "text": [clue]}, {"id": "f2", "at": 41, "text": [clue]}]
+        data = {"id": ID, "speech": speech, "media": {"duration": 80, "title": "原题：甲 #标签 - 抖音"}, "frames": frames}
         result = writing_brief(data, speech_budget(speech))
-        early, late = result.split("材料 01:30", 1)
+        self.assertIn("原题：甲", result)
+        self.assertNotIn("#标签", result)
+        early, late = result.split("画面 f2", 1)
         self.assertIn(spoken, early)
         self.assertNotIn("关键控件", early)
         self.assertIn(clue, late)
         self.assertEqual(frames[0]["text"], [clue])
+
+    def test_range_text_includes_overlapping_sources_separately(self):
+        from common import read
+
+        self.fixture()
+        ready = json.loads(self.note("prepare", self.raw, "--output", self.out, "--no-ocr"))[0]
+        job = Job(self.out, ready["id"])
+        ev = read(job.path / "evidence.json")
+        speech = [
+            {"start": 0, "end": 1, "text": "前一句"},
+            {"start": 0.9, "end": 1.5, "text": "重要区别"},
+            {"start": 2, "end": 3.5, "text": "举个例子"},
+            {"start": 3, "end": 4, "text": "下一段"},
+        ]
+        caption = {"start": 1.8, "end": 2.2, "text": "原字幕中的术语"}
+        ev["speech"] = {"method": "vinote-asr", "segments": speech, "captions": [caption]}
+        save(job.path / "evidence.json", ev)
+        cmd = ("review", job.key, "--output", self.out, "--range", 1, 3)
+        result = json.loads(self.note(*cmd, "--text"))
+        self.assertEqual(result["speech"], {"method": "vinote-asr", "segments": speech[1:3], "captions": [caption]})
+        self.assertNotIn("speech", json.loads(self.note(*cmd)))
+        gap = ("review", job.key, "--output", self.out, "--range", 1.11, 1.12)
+        gap_result = json.loads(self.note(*gap, "--text"))
+        self.assertEqual(gap_result["sheets"], [])
+        self.assertEqual(gap_result["speech"]["segments"], [speech[1]])
+        self.assertIn("没有采样帧", gap_result["visual_notice"])
+        self.assertIn("没有采样帧", self.note(*gap, good=False))
+        del ev["speech"]
+        save(job.path / "evidence.json", ev)
+        self.assertNotIn("speech", json.loads(self.note(*cmd, "--text")))
+
+    def test_prepared_media_keeps_the_video_track_duration_when_audio_is_longer(self):
+        from common import read
+
+        clip = self.base / "两条不等长的轨道.mp4"
+        ff(["-f", "lavfi", "-i", "color=s=160x120:r=10:d=2",
+            "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=4",
+            "-c:v", "mpeg4", "-c:a", "aac", clip])
+        entry = json.loads(self.note("prepare", clip, "--output", self.out, "--no-ocr", "--asr", "off"))[0]
+        work = Path(entry["work"])
+        media = read(work / "evidence.json")["media"]
+        self.assertAlmostEqual(media["video_seconds"], 2, places=2)
+        self.assertGreater(media["duration"], 3.9)
+        legacy = read(work / "media.json")
+        save(work / "media.json", {**legacy, "video_seconds": 0})
+        self.note("prepare", clip, "--output", self.out, "--no-ocr", "--asr", "off")
+        self.assertIsNone(read(work / "evidence.json")["media"]["video_seconds"])
+
+    def test_interval_reads_and_reuses_original_frames_between_indexed_positions(self):
+        from common import read
+        from review import interval
+        from PIL import Image
+
+        self.fixture()
+        ready = json.loads(self.note("prepare", self.raw, "--output", self.out, "--no-ocr"))[0]
+        job = Job(self.out, ready["id"])
+        ev = read(job.path / "evidence.json")
+        ev["frames"] = [dict(ev["frames"][0], text=["页眉"])]
+        def recognize_full(paths, backend):
+            self.assertEqual(backend, "vision")
+            self.assertLessEqual(len(paths), 3)
+            for path in paths:
+                with Image.open(path) as im:
+                    self.assertEqual(im.size, (480, 240))
+            return {p.name: ["页眉", "只在中间出现的条件"] for p in paths}
+        with patch("evidence.ocr_backend", return_value="vision"), patch("evidence.recognize", side_effect=recognize_full) as ocr:
+            result = interval(job, ev, (0, 4.8), True)
+            self.assertEqual(ocr.call_count, 1)
+            supplement = result["additional_screen_text"]
+            self.assertEqual([r["text"] for r in supplement], [["只在中间出现的条件"]])
+            self.assertGreater(supplement[0]["at"], 0)
+            self.assertEqual(interval(job, ev, (0, 4.8), True)["additional_screen_text"], supplement)
+            self.assertEqual(ocr.call_count, 1)
+        with patch("evidence.ocr_backend", return_value=None):
+            self.assertNotIn("additional_screen_text", interval(job, ev, (0, 4.8), True))
+        with patch("evidence.ocr_backend", side_effect=ValueError("unavailable")):
+            fallback = interval(job, ev, (0, 4.8), True)
+            self.assertIn("ocr_warning", fallback)
+            self.assertTrue(fallback["sheets"])
+        self.assertIsNone(job.clean())
+        self.assertFalse(job.path.exists())
+
+    def test_reader_view_of_text_only_draft_uses_readable_openings(self):
+        draft = self.base / "草稿.md"
+        content = """# 两张票
+> 来源：[原片](https://example.com/)
+
+一张票找到了主人。
+
+<!--
+## 忽略的标题
+-->
+## 雨停之前
+![失物牌](img/票.jpg)
+[出处]: https://example.com/
+| 字段 | 内容 |
+| --- | --- |
+
+[站台](https://example.com/)空了，两个人还在等。
+~~~md
+## 这是代码示例
+~~~
+### 信封里的纸条
+> 记得留下回信地址。
+"""
+        draft.write_bytes(content.encode("utf-8-sig"))
+        result = json.loads(self.note("review", ID, "--output", self.out, "--draft", draft))
+        self.assertEqual(result["reader_view"], [
+            {"heading": "# 两张票", "opening": "一张票找到了主人。"},
+            {"heading": "## 雨停之前", "opening": "站台空了，两个人还在等。"},
+            {"heading": "### 信封里的纸条", "opening": "> 记得留下回信地址。"},
+        ])
+        self.assertEqual(draft.read_bytes(), content.encode("utf-8-sig"))
+        self.assertNotIn("sheets", result)
 
     def test_review_interval_and_safe_pixel_reuse(self):
         from PIL import Image, ImageChops
@@ -638,7 +755,8 @@ class Workflow(unittest.TestCase):
         entry = {"path": "img/开关.jpg", "at": 2.2, "crop": [320, 35, 40, 30]}
         save(frames, [entry])
         args = ("review", job.key, "--frames", frames, "--output", self.out)
-        checked = json.loads(self.note(*args))
+        checked = json.loads(self.note(*args, "--draft", draft))
+        self.assertEqual(checked["reader_view"][1]["opening"], "这是一种偏好。")
         directory = Path(checked["directory"])
         original = directory / checked["originals"][0]
         self.assertTrue(Path(checked["sheets"][0]).is_file())

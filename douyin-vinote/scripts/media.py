@@ -176,6 +176,7 @@ def obtain(job, source, *, local=None, receipt=None, public=False, browser=None)
             raise ValueError("交接缺少活动播放器时长")
     if target.is_file() and meta_path.is_file():
         info = read(meta_path)
+        info["video_seconds"] = info.get("video_seconds") or None
         if expected and abs(info["duration"] - expected) > max(2, expected * 0.015):
             raise ValueError("交接与上次已验证的视频时长不一致，已保留现有工作")
         if receipt and (published_date or title):
@@ -285,7 +286,9 @@ def obtain(job, source, *, local=None, receipt=None, public=False, browser=None)
     ):
         raise ValueError("成片与浏览器目标时长或画轨不符")
     # Truncated downloads may contain a readable header and initial frames.
-    length = original["video_seconds"] or info["duration"]
+    # Matroska may omit track durations after a lossless stream copy.
+    info["video_seconds"] = original["video_seconds"] or info["video_seconds"] or None
+    length = info["video_seconds"] or info["duration"]
     for index, at in enumerate((0.0, max(0.0, min(length * 0.9, length - 1)))):
         sample = job.path / f"decoded-{index}.jpg"
         sample.unlink(missing_ok=True)

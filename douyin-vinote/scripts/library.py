@@ -8,7 +8,7 @@ import shutil
 import unicodedata
 from uuid import uuid4
 
-from common import canonical_video_url, digest, read, save
+from common import canonical_video_url, digest, read, save, source_title
 
 
 # A draft's simple img/ references are substituted only outside fenced/inline code.
@@ -20,10 +20,7 @@ TOKENS = re.compile(
 
 
 def file_stem(raw_title, day, fallback):
-    title = re.sub(r"\s+[-–|]\s*抖音\s*$", "", (raw_title or "").strip())
-    line = next((s.strip() for s in title.splitlines() if s.strip()), "")
-    line = re.sub(r"\s+#[^\s#]+(?:\s*#[^\s#]+)*\s*$", "", line).strip()
-    title = line or fallback
+    title = source_title(raw_title) or fallback
     clean = unicodedata.normalize("NFC", re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", title))
     clean = " ".join(clean.split()).strip(" .") or fallback
     if len(clean) > 48:

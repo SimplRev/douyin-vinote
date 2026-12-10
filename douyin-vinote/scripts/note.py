@@ -141,10 +141,11 @@ def cli():
             s.add_argument("--at", type=float, required=True)
             s.add_argument("--crop", nargs=4, type=int)
         elif key == "review":
-            mode = s.add_mutually_exclusive_group(required=True)
+            mode = s.add_mutually_exclusive_group()
             mode.add_argument("--range", nargs=2, type=float, metavar=("START", "END"), help="从既有采样帧浏览时间区间")
             mode.add_argument("--frames", type=Path, help="按成稿清单导出高清图，并返回核对总览")
-            s.add_argument("--text", action="store_true", help="返回区间候选的已有文字，或对清单中的高清裁图就地识字")
+            s.add_argument("--draft", type=Path, help="扫读草稿中的标题层级和段首，可与核图合并")
+            s.add_argument("--text", action="store_true", help="对照区间口播、字幕和画面文字，或读取清单中的高清裁图文字")
     s = sub.add_parser("transcribe", help="只输入音轨，完整转录至新 JSON")
     s.add_argument("audio", type=Path)
     s.add_argument("--result", type=Path, required=True)
@@ -324,13 +325,20 @@ def main():
 
                 output(migrate(job, args.title, args.published_date))
             elif args.cmd == "review":
-                from review import interval, selected
+                from review import interval, reader_view, selected
 
-                ev = read(job.path / "evidence.json")
-                if args.range is not None:
-                    output(interval(job, ev, args.range, args.text))
-                else:
-                    output(selected(job, ev, read(args.frames), with_text=args.text))
+                result = {}
+                if args.range is not None or args.frames is not None:
+                    ev = read(job.path / "evidence.json")
+                    if args.range is not None:
+                        result = interval(job, ev, args.range, args.text)
+                    else:
+                        result = selected(job, ev, read(args.frames), with_text=args.text)
+                elif args.text or not args.draft:
+                    raise ValueError("review 需要 --draft、--range 或 --frames；--text 配合区间或裁图使用")
+                if args.draft:
+                    result["reader_view"] = reader_view(args.draft.read_text(encoding="utf-8-sig"))
+                output(result)
             else:
                 ev = read(job.path / "evidence.json")
                 at, crop = frame_spec({"at": args.at, "crop": args.crop}, ev)

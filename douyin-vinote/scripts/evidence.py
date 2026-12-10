@@ -4,7 +4,6 @@ import json
 import math
 from collections import defaultdict
 from hashlib import sha256
-from itertools import groupby
 from pathlib import Path
 import os
 import re
@@ -12,7 +11,7 @@ import shutil
 import sys
 import wave
 
-from common import SKILL, canonical_video_url, read, save
+from common import SKILL, canonical_video_url, read, save, source_title
 from depth import DEFAULT_BODY_PERCENT, speech_budget
 from media import command, ff
 from runtime import attach, home
@@ -280,39 +279,41 @@ def writing_brief(data, budget):
 
     speech = data["speech"]
     lines = ["作品 " + data["id"]]
+    title = source_title(data["media"].get("title"))
+    if title:
+        lines.append("原标题 " + title)
     if data.get("canonical_url"):
         lines.append("原视频 " + data["canonical_url"])
     units, floor = budget["speech_units"], budget["minimum_body_units"]
     if floor is not None:
         lines.append(f"中文讲解 · 主转录 {units} 单位 · 防止过短的下限 {floor}（{budget['minimum_percent']}%）。按学懂所需取舍。")
     elif speech["method"] in {"silent", "visual-only"} or units < 25:
-        lines.append("画面优先 · 无篇幅下限。让图呈现步骤和数值，文字点明该看哪里、为什么会变。")
+        lines.append("画面优先 · 无篇幅下限。根据可见的条件与变化解释现象。")
     else:
         lines.append("短讲或跨语言 · 无篇幅下限。按有依据的讲述与演示分配篇幅。")
-    lines.append("语音 " + speech["method"] + "。识字仅作定位；团队选型、数字和专名核对原话或画面。")
+    lines.append("主文本 " + speech["method"] + "。识字用于定位，疑似错词或归属不明的说法按区间回查。")
     if data.get("sheets"):
         lines.append(f"原片画面总览（{len(data['frames'])} 个候选，依次打开）：" + "、".join(data["sheets"]))
         media = data["media"]
         if media.get("width") and media.get("height"):
-            lines.append(f"原片 {media['width']}×{media['height']}，按原像素裁剪。区间完整识字用 review --range 起秒 止秒 --text。")
+            lines.append(f"原片 {media['width']}×{media['height']}，按原像素裁剪。区间口播、字幕与识字用 review --range 起秒 止秒 --text 对照。")
     lines.extend(data.get("warnings", []))
     if speech.get("captions"):
-        lines.append("另有原字幕，疑点可在 evidence.json 定位对照。")
+        lines.append("另有原字幕，可按区间单独核对。")
 
     spoken, frames = defaultdict(list), defaultdict(list)
+    window = 20
     for row in speech["segments"]:
-        spoken[int(row["start"]) // 90].append(row)
+        spoken[int(row["start"]) // window].append(row["text"])
     for frame in data["frames"]:
-        frames[int(frame["at"]) // 90].append(frame)
+        frames[int(frame["at"]) // window].append(frame)
     for index in sorted(spoken.keys() | frames.keys()):
-        end = min((index + 1) * 90, data["media"]["duration"])
-        lines.extend(["", f"材料 {stamp(index * 90)}–{stamp(end)}"])
-        for _, group in groupby(spoken[index], key=lambda row: int(row["start"]) // 20):
-            passage = list(group)
-            lines.append(stamp(passage[0]["start"]) + "  " + " ".join(r["text"] for r in passage))
-        # In spoken sections OCR is a locator. Visual-led intervals keep the detailed clue.
-        rich_speech = floor is not None and sum(len(r["text"]) for r in spoken[index]) >= 120
-        limit = 48 if rich_speech else 300
+        start = index * window
+        end = min(start + window, data["media"]["duration"])
+        passage = " ".join(spoken[index])
+        lines.extend(["", f"材料 {stamp(start)}–{stamp(end)}  {passage}".rstrip()])
+        # A quiet demonstration can carry the answer even inside a speech-rich video.
+        limit = 48 if floor is not None and len(passage) >= 30 else 300
         for frame in frames[index]:
             hint = " ".join(frame.get("text", []))
             if len(hint) > limit:

@@ -80,6 +80,12 @@ def canonical_video_url(key):
     return f"https://www.douyin.com/video/{key}"
 
 
+def source_title(raw_title):
+    title = re.sub(r"\s+[-–|]\s*抖音\s*$", "", (raw_title or "").strip())
+    line = next((s.strip() for s in title.splitlines() if s.strip()), "")
+    return re.sub(r"\s+#[^\s#]+(?:\s*#[^\s#]+)*\s*$", "", line).strip()
+
+
 def parse_url(value):
     u = urlsplit(value)
     if (
@@ -293,7 +299,9 @@ class Job:
             for item in directory.iterdir():
                 if (item.is_file() and not item.is_symlink()
                     and item.relative_to(self.path).as_posix() not in protected
-                    and re.fullmatch(r"review-index-v1\.json|(?:review-range-\d+-\d+|review-sheet-\d+|reviewed-\d+)\.jpg", item.name)):
+                    and re.fullmatch(
+                        r"review-index-v1\.json|range-text-v1-(?:vision|tesseract)-\d+-\d+\.json"
+                        r"|(?:review-range-\d+-\d+|review-sheet-\d+|reviewed-\d+)\.jpg", item.name)):
                     item.unlink()
             if not any(directory.iterdir()):
                 directory.rmdir()

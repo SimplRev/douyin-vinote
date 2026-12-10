@@ -42,12 +42,10 @@ def speech_budget(speech, minimum_percent=DEFAULT_BODY_PERCENT):
     }
 
 
-def body_units(markdown):
-    # Only the reading sections between the first level-two heading and the recap.
+def prose_lines(markdown):
+    """Visible Markdown lines outside comments and fenced examples."""
     markdown = re.sub(r"<!--.*?(?:-->|\Z)", "", markdown, flags=re.S)
-    in_body = False
     fence = ""
-    count = 0
     for line in markdown.splitlines():
         marker = FENCE.match(line)
         if fence:
@@ -57,6 +55,14 @@ def body_units(markdown):
         if marker:
             fence = marker[1]
             continue
+        yield line
+
+
+def body_units(markdown):
+    # Only the reading sections between the first level-two heading and the recap.
+    in_body = False
+    count = 0
+    for line in prose_lines(markdown):
         heading = HEADING.match(line)
         if heading:
             if heading[1] == "##":
